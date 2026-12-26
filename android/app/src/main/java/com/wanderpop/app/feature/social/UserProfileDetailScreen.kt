@@ -56,9 +56,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.amap.api.maps.model.LatLng
-import com.wanderpop.app.core.map.AMapComposeView
-import com.wanderpop.app.core.map.AMapPinItem
+import com.tencent.tencentmap.mapsdk.maps.model.LatLng
+import com.wanderpop.app.core.map.TencentMapComposeView
+import com.wanderpop.app.core.map.MapPinItem
 import com.wanderpop.app.core.map.coverDrawableForName
 import com.wanderpop.app.data.model.UserPublicProfile
 import com.wanderpop.app.data.repo.WanderPopRepository
@@ -86,7 +86,7 @@ import java.io.File
  * 真实用户个人主页（点击聊天头像、通讯录、帖子作者头像均可进入）：
  * - 展示 TA 的真实资料、IP 属地、个性签名、旅行偏好标签
  * - 支持一键关注 / 取关、直接发私聊消息
- * - 两个板块：TA 发布的动态帖子 + TA 的高德足迹地图（高亮显示“你和 TA 共同去过的城市”）
+ * - 两个板块：TA 发布的动态帖子 + TA 的腾讯足迹地图（高亮显示“你和 TA 共同去过的城市”）
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -345,7 +345,7 @@ fun UserProfileDetailScreen(
                     }
                 }
             } else {
-                // TA 的高德足迹地图 + 共同去过城市共鸣列表
+                // TA 的腾讯足迹地图 + 共同去过城市共鸣列表
                 item {
                     Box(
                         modifier = Modifier
@@ -357,7 +357,7 @@ fun UserProfileDetailScreen(
                     ) {
                         val fpPins = remember(userFootprints) {
                             userFootprints.map {
-                                AMapPinItem(
+                                MapPinItem(
                                     id = it.cityName,
                                     title = "${it.cityName} (${it.visitCount}次)",
                                     lat = it.lat,
@@ -365,7 +365,7 @@ fun UserProfileDetailScreen(
                                 )
                             }
                         }
-                        AMapComposeView(
+                        TencentMapComposeView(
                             pins = fpPins,
                             selectedPinId = null,
                             onPinSelected = {},

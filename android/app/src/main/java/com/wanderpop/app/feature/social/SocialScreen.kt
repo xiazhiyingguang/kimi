@@ -96,10 +96,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.amap.api.maps.model.LatLng
+import com.tencent.tencentmap.mapsdk.maps.model.LatLng
 import com.wanderpop.app.core.location.LocationHelper
-import com.wanderpop.app.core.map.AMapComposeView
-import com.wanderpop.app.core.map.AMapPinItem
+import com.wanderpop.app.core.map.TencentMapComposeView
+import com.wanderpop.app.core.map.MapPinItem
 import com.wanderpop.app.data.model.BackendUser
 import com.wanderpop.app.data.model.ChatRoomUiModel
 import com.wanderpop.app.data.repo.WanderPopRepository
@@ -1512,9 +1512,9 @@ private fun LocationPickerDialog(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AMapComposeView(
+                    TencentMapComposeView(
                         pins = listOf(
-                            AMapPinItem(
+                            MapPinItem(
                                 id = "picked_loc",
                                 title = locationLabel.ifBlank { "选中位置" },
                                 lat = pickedLatLng.latitude,

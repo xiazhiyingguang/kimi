@@ -1,3 +1,6 @@
-# 复制为 local.properties 并填入你本机的 Android SDK 路径与高德地图 Android Key
+# 复制为 local.properties，填写 Android SDK 路径、腾讯地图 SDK Key、Supabase 与后端地址
 sdk.dir=C\:\\Users\\YourName\\AppData\\Local\\Android\\Sdk
-amap.api.key=YOUR_AMAP_ANDROID_API_KEY
+tencent.map.key=
+supabase.url=https://YOUR_PROJECT_REF.supabase.co
+supabase.publishable.key=YOUR_SUPABASE_PUBLISHABLE_KEY
+backend.base.url=http://127.0.0.1:8000

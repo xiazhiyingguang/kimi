@@ -14,7 +14,10 @@ val localProps = Properties().apply {
         file.inputStream().use { load(it) }
     }
 }
-val amapApiKey: String = localProps.getProperty("amap.api.key", "").trim()
+val mapKey = localProps.getProperty("tencent.map.key", "").trim()
+val supabaseUrl = localProps.getProperty("supabase.url", "").trim().trimEnd('/')
+val supabasePublishableKey = localProps.getProperty("supabase.publishable.key", "").trim()
+val backendBaseUrl = localProps.getProperty("backend.base.url", "http://127.0.0.1:8000").trim().trimEnd('/')
 
 android {
     namespace = "com.wanderpop.app"
@@ -29,8 +32,11 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
-        buildConfigField("String", "AMAP_API_KEY", "\"$amapApiKey\"")
+        manifestPlaceholders["TENCENT_MAP_KEY"] = mapKey
+        buildConfigField("boolean", "HAS_MAP_KEY", mapKey.isNotBlank().toString())
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKey\"")
+        buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -92,8 +98,10 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.okhttp.sse)
 
-    // 高德地图 3D Android SDK
-    implementation(libs.amap.map3d)
+    implementation(libs.tencent.map)
+    implementation(libs.tencent.foundation)
+    // Tencent's MapExploreByTouchHelper extends this class, absent from its POM.
+    implementation("androidx.customview:customview:1.1.0")
 
     debugImplementation(libs.androidx.ui.tooling)
 }

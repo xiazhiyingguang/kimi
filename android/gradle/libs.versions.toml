@@ -11,7 +11,7 @@ room = "2.6.1"
 coroutines = "1.9.0"
 serialization = "1.7.3"
 okhttp = "4.12.0"
-amap3dmap = "10.0.600"
+tencentMap = "6.13.0.260731.bb0666d5.209828299"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -37,7 +37,8 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-sse = { group = "com.squareup.okhttp3", name = "okhttp-sse", version.ref = "okhttp" }
-amap-map3d = { group = "com.amap.api", name = "3dmap", version.ref = "amap3dmap" }
+tencent-map = { group = "com.tencent.map", name = "tencent-map-vector-sdk", version.ref = "tencentMap" }
+tencent-foundation = { group = "com.tencent.openmap", name = "foundation", version = "0.9.1.6875646" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -10,7 +10,7 @@ import android.location.LocationManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.ContextCompat
-import com.amap.api.maps.model.LatLng
+import com.tencent.tencentmap.mapsdk.maps.model.LatLng
 
 object LocationHelper {
     val LOCATION_PERMISSIONS = arrayOf(

@@ -80,10 +80,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.amap.api.maps.model.LatLng
+import com.tencent.tencentmap.mapsdk.maps.model.LatLng
 import com.wanderpop.app.core.location.LocationHelper
-import com.wanderpop.app.core.map.AMapComposeView
-import com.wanderpop.app.core.map.AMapPinItem
+import com.wanderpop.app.core.map.TencentMapComposeView
+import com.wanderpop.app.core.map.MapPinItem
 import com.wanderpop.app.data.model.FootprintCity
 import com.wanderpop.app.data.model.UserProfileState
 import com.wanderpop.app.data.repo.WanderPopRepository
@@ -588,10 +588,10 @@ fun ProfileScreen(
                     ) {
                         val fpPins = remember(footprints) {
                             footprints.map {
-                                AMapPinItem(id = it.cityName, title = "${it.cityName} (${it.visitCount}次)", lat = it.lat, lng = it.lng)
+                                MapPinItem(id = it.cityName, title = "${it.cityName} (${it.visitCount}次)", lat = it.lat, lng = it.lng)
                             }
                         }
-                        AMapComposeView(
+                        TencentMapComposeView(
                             pins = fpPins,
                             selectedPinId = selectedFootprint?.cityName,
                             onPinSelected = { pinId -> selectedFootprint = footprints.firstOrNull { it.cityName == pinId } },

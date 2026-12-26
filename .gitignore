@@ -1,0 +1,28 @@
+# Secrets & local config (NEVER commit)
+android/local.properties
+backend/.env
+backend/*.db
+backend/*.sqlite3
+
+# Python & backend caches
+backend/.venv/
+backend/uploads/
+backend/.pytest_cache/
+**/__pycache__/
+*.py[cod]
+
+# Android & Gradle build outputs
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/build/
+android/app/build/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS files
+.DS_Store
+Thumbs.db

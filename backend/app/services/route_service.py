@@ -25,6 +25,88 @@ def haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> int:
     return int(round(2 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))))
 
 
+def decompress_tencent_polyline(raw: list[float] | None) -> list[list[float]]:
+    if not raw or len(raw) < 2:
+        return []
+    coors = list(raw)
+    for i in range(2, len(coors)):
+        coors[i] = coors[i - 2] + coors[i] / 1_000_000.0
+    pts = [[round(coors[i], 6), round(coors[i + 1], 6)] for i in range(0, len(coors) - 1, 2)]
+    if len(pts) <= 120:
+        return pts
+    step = max(1, len(pts) // 120)
+    sampled = pts[::step]
+    if sampled[-1] != pts[-1]:
+        sampled.append(pts[-1])
+    return sampled
+
+
+async def search_tencent_pois(keyword: str, city: str = "", lat: float | None = None, lng: float | None = None) -> list[dict]:
+    settings = get_settings()
+    if not settings.tencent_map_web_key or not keyword.strip():
+        return []
+    params: dict[str, str] = {
+        "keyword": keyword.strip(),
+        "page_size": "12",
+        "key": settings.tencent_map_web_key,
+    }
+    if city.strip():
+        params["region"] = city.strip()
+        params["region_fix"] = "0"
+    if lat is not None and lng is not None:
+        params["location"] = f"{lat},{lng}"
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.get("https://apis.map.qq.com/ws/place/v1/suggestion", params=params)
+        data = resp.json()
+    if data.get("status") != 0:
+        return []
+    out: list[dict] = []
+    for item in data.get("data") or []:
+        loc = item.get("location") or {}
+        p_lat = float(loc.get("lat") or 0)
+        p_lng = float(loc.get("lng") or 0)
+        if not item.get("title") or p_lat == 0 or p_lng == 0:
+            continue
+        raw_city = str(item.get("city") or city).rstrip("市省")
+        dist = haversine_meters(lat, lng, p_lat, p_lng) if (lat is not None and lng is not None) else None
+        out.append({
+            "id": str(item.get("id") or ""),
+            "title": str(item.get("title") or ""),
+            "address": str(item.get("address") or ""),
+            "city": raw_city,
+            "district": str(item.get("district") or ""),
+            "category": str(item.get("category") or ""),
+            "lat": p_lat,
+            "lng": p_lng,
+            "distance_meters": dist,
+        })
+    return out
+
+
+async def reverse_geocode_tencent(lat: float, lng: float) -> dict:
+    settings = get_settings()
+    if not settings.tencent_map_web_key:
+        return {"city": "", "district": "", "address": "", "landmark": "", "lat": lat, "lng": lng}
+    params = {"location": f"{lat},{lng}", "get_poi": "1", "key": settings.tencent_map_web_key}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.get("https://apis.map.qq.com/ws/geocoder/v1/", params=params)
+        data = resp.json()
+    if data.get("status") != 0:
+        return {"city": "", "district": "", "address": "", "landmark": "", "lat": lat, "lng": lng}
+    res = data.get("result") or {}
+    ac = res.get("address_component") or {}
+    fmt = res.get("formatted_addresses") or {}
+    raw_city = str(ac.get("city") or ac.get("province") or "").rstrip("市省")
+    return {
+        "city": raw_city,
+        "district": str(ac.get("district") or ""),
+        "address": str(res.get("address") or ""),
+        "landmark": str(fmt.get("recommend") or fmt.get("rough") or res.get("address") or ""),
+        "lat": lat,
+        "lng": lng,
+    }
+
+
 async def compute_or_get_route(
     db: Session,
     origin_poi_id: str,
@@ -65,34 +147,49 @@ async def compute_or_get_route(
     transit_info = ""
     polyline: list[list[float]] = []
 
-    # 如配置了高德 Web Key，优先请求高德真实算路
-    if settings.amap_web_key:
+    # 优先使用腾讯位置服务 WebServiceAPI（KIMI Key）
+    if settings.tencent_map_web_key:
         try:
-            endpoint = {
-                "WALKING": "https://restapi.amap.com/v3/direction/walking",
-                "DRIVING": "https://restapi.amap.com/v3/direction/driving",
-                "CYCLING": "https://restapi.amap.com/v4/direction/bicycling",
-                "TRANSIT": "https://restapi.amap.com/v3/direction/transit/integrated",
-            }.get(travel_type, "https://restapi.amap.com/v3/direction/driving")
+            tx_mode = {
+                "WALKING": "walking",
+                "DRIVING": "driving",
+                "CYCLING": "bicycling",
+                "TRANSIT": "transit",
+            }.get(travel_type.upper(), "driving")
             params = {
-                "key": settings.amap_web_key,
-                "origin": f"{origin_lng},{origin_lat}",
-                "destination": f"{dest_lng},{dest_lat}",
+                "from": f"{origin_lat},{origin_lng}",
+                "to": f"{dest_lat},{dest_lng}",
+                "key": settings.tencent_map_web_key,
             }
             async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.get(endpoint, params=params)
+                resp = await client.get(f"https://apis.map.qq.com/ws/direction/v1/{tx_mode}/", params=params)
                 data = resp.json()
-                route = data.get("route") or data.get("data") or {}
-                paths = route.get("paths") or route.get("transits") or []
-                if paths:
-                    first = paths[0]
-                    distance_m = int(float(first.get("distance", 0)))
-                    duration_s = int(float(first.get("duration", 0)))
-                    polyline = [[origin_lat, origin_lng], [dest_lat, dest_lng]]
+            if data.get("status") == 0:
+                routes = (data.get("result") or {}).get("routes") or []
+                if routes:
+                    r0 = routes[0]
+                    distance_m = int(round(float(r0.get("distance") or 0)))
+                    duration_s = max(60, int(round(float(r0.get("duration") or 1) * 60)))
+                    if tx_mode == "transit":
+                        lines: list[str] = []
+                        pts: list[list[float]] = []
+                        for step in r0.get("steps") or []:
+                            if step.get("mode") == "WALKING":
+                                pts.extend(decompress_tencent_polyline(step.get("polyline")))
+                            elif step.get("mode") == "TRANSIT":
+                                step_lines = step.get("lines") or []
+                                if step_lines:
+                                    if step_lines[0].get("title"):
+                                        lines.append(str(step_lines[0]["title"]))
+                                    pts.extend(decompress_tencent_polyline(step_lines[0].get("polyline")))
+                        polyline = pts
+                        transit_info = " → ".join(lines) if lines else f"公共交通约 {max(1, duration_s // 60)} 分钟"
+                    else:
+                        polyline = decompress_tencent_polyline(r0.get("polyline"))
         except Exception:
             distance_m = 0
 
-    # 未配置 Key 或高德无返回时，使用高精度 Haversine + 道路系数估算并生成平滑插值折线
+    # 兜底：高精度 Haversine + 道路绕行系数估算
     if distance_m <= 0:
         straight = max(250, haversine_meters(origin_lat, origin_lng, dest_lat, dest_lng))
         road_factor = {"WALKING": 1.18, "CYCLING": 1.22, "DRIVING": 1.32, "TRANSIT": 1.4}.get(travel_type, 1.3)

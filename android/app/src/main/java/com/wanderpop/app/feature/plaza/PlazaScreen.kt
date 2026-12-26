@@ -96,7 +96,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.amap.api.maps.model.LatLng
+import com.tencent.tencentmap.mapsdk.maps.model.LatLng
 import com.wanderpop.app.core.location.LocationHelper
 import com.wanderpop.app.core.map.SpatialExploreMapView
 import com.wanderpop.app.core.map.SpatialLayoutResult

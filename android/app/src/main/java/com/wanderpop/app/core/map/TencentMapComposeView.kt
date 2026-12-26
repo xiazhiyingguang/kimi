@@ -10,7 +10,6 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.os.Bundle
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.annotation.DrawableRes
@@ -46,17 +45,19 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.amap.api.maps.AMap
-import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.MapView
-import com.amap.api.maps.model.BitmapDescriptor
-import com.amap.api.maps.model.BitmapDescriptorFactory
-import com.amap.api.maps.model.CameraPosition
-import com.amap.api.maps.model.LatLng
-import com.amap.api.maps.model.LatLngBounds
-import com.amap.api.maps.model.MarkerOptions
-import com.amap.api.maps.model.MyLocationStyle
-import com.amap.api.maps.model.PolylineOptions
+import com.tencent.tencentmap.mapsdk.maps.TencentMap
+import com.tencent.tencentmap.mapsdk.maps.TencentMapInitializer
+import com.tencent.tencentmap.mapsdk.maps.CameraUpdateFactory
+import com.tencent.tencentmap.mapsdk.maps.MapView
+import com.tencent.tencentmap.mapsdk.maps.TextureMapView
+import com.tencent.tencentmap.mapsdk.maps.model.BitmapDescriptor
+import com.tencent.tencentmap.mapsdk.maps.model.BitmapDescriptorFactory
+import com.tencent.tencentmap.mapsdk.maps.model.CameraPosition
+import com.tencent.tencentmap.mapsdk.maps.model.LatLng
+import com.tencent.tencentmap.mapsdk.maps.model.LatLngBounds
+import com.tencent.tencentmap.mapsdk.maps.model.MarkerOptions
+import com.tencent.tencentmap.mapsdk.maps.model.PolylineOptions
+import com.wanderpop.app.core.location.LocationHelper
 import com.wanderpop.app.data.model.SpotBucket
 import java.io.File
 import com.wanderpop.app.BuildConfig
@@ -66,14 +67,14 @@ import com.wanderpop.app.ui.theme.HairlineBorder
 import com.wanderpop.app.ui.theme.InkPrimary
 import com.wanderpop.app.ui.theme.SurfaceWhite
 
-data class AMapPinItem(
+data class MapPinItem(
     val id: String,
     val title: String,
     val subtitle: String = "",
     val categoryLabel: String = "",
     val authorName: String = "",
     val cardBgColor: Int = 0xFFFFFFFF.toInt(),
-    val cardAccentColor: Int = 0xFFFF6B6B.toInt(),
+    val cardAccentColor: Int = 0xFF39806B.toInt(),
     @DrawableRes val imageResId: Int? = null,
     val imageFilePath: String? = null,
     val lat: Double,
@@ -98,9 +99,21 @@ fun coverDrawableForName(name: String): Int = when {
     else -> R.drawable.cover_dali
 }
 
+private val tencentMapInitLock = Any()
+
+private fun ensureTencentMapInitialized(context: Context) {
+    val appContext = context.applicationContext
+    synchronized(tencentMapInitLock) {
+        if (!TencentMapInitializer.getAgreePrivacy()) {
+            TencentMapInitializer.setAgreePrivacy(appContext, true)
+            TencentMapInitializer.start(appContext)
+        }
+    }
+}
+
 @Composable
-fun AMapComposeView(
-    pins: List<AMapPinItem>,
+fun TencentMapComposeView(
+    pins: List<MapPinItem>,
     selectedPinId: String?,
     onPinSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -111,10 +124,13 @@ fun AMapComposeView(
     showMyLocationDot: Boolean = false,
     onMyLocationChanged: ((LatLng) -> Unit)? = null,
     drawRoutePolyline: Boolean = false,
+    routePolyline: List<LatLng> = emptyList(),
     autoFitBounds: Boolean = true,
     defaultCenter: LatLng = LatLng(34.2175, 108.9665),
     defaultZoom: Float = 14.5f,
-    interactive: Boolean = true
+    interactive: Boolean = true,
+    onReady: () -> Unit = {},
+    onUnavailable: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -122,156 +138,177 @@ fun AMapComposeView(
     val latestOnMapClick by rememberUpdatedState(onMapClick)
     val latestOnMyLoc by rememberUpdatedState(onMyLocationChanged)
 
-    val mapView = remember {
-        MapView(context).apply {
-            onCreate(Bundle())
+    var loaded by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val ready by rememberUpdatedState(onReady)
+    val unavailable by rememberUpdatedState(onUnavailable)
+    fun guard(action: () -> Unit) {
+        try {
+            action()
+        } catch (error: Exception) {
+            android.util.Log.e("TravelMap", "Tencent map operation failed", error)
+            failed = true
+        } catch (error: LinkageError) {
+            android.util.Log.e("TravelMap", "Tencent map runtime unavailable", error)
+            failed = true
         }
     }
-    var aMapRef by remember { mutableStateOf<AMap?>(null) }
-    var hasFittedInitial by remember { mutableStateOf(false) }
 
+    val mapView = remember(context) {
+        var view: MapView? = null
+        guard {
+            ensureTencentMapInitialized(context)
+            val mv = TextureMapView(context)
+            val aMap = mv.map ?: error("TencentMap instance is null after initialization")
+            aMap.mapType = TencentMap.MAP_TYPE_NORMAL
+            aMap.uiSettings.apply {
+                isZoomControlsEnabled = false
+                isCompassEnabled = false
+                isScaleViewEnabled = true
+                isMyLocationButtonEnabled = false
+                isScrollGesturesEnabled = interactive
+                isZoomGesturesEnabled = interactive
+                isRotateGesturesEnabled = interactive
+                isTiltGesturesEnabled = interactive
+            }
+            aMap.setOnMarkerClickListener { marker ->
+                val id = marker.tag as? String
+                if (id != null) latestOnSelect(id)
+                true
+            }
+            aMap.setOnMapClickListener {
+                latestOnMapClick()
+            }
+            aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
+            aMap.addOnMapLoadedCallback {
+                mv.post { loaded = true }
+            }
+            view = mv
+        }
+        view
+    }
+    LaunchedEffect(failed, loaded, mapView) {
+        when {
+            failed || mapView == null -> unavailable()
+            loaded -> ready()
+            else -> {
+                kotlinx.coroutines.delay(15000)
+                if (!loaded) unavailable()
+            }
+        }
+    }
+    if (mapView == null) return
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
-                else -> Unit
+            guard {
+                when (event) {
+                    Lifecycle.Event.ON_START -> mapView.onStart()
+                    Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                    Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                    Lifecycle.Event.ON_STOP -> mapView.onStop()
+                    else -> Unit
+                }
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
+        if (!failed) lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onDestroy()
+            val state = lifecycleOwner.lifecycle.currentState
+            if (!failed && state.isAtLeast(Lifecycle.State.RESUMED)) guard { mapView.onPause() }
+            if (!failed && state.isAtLeast(Lifecycle.State.STARTED)) guard { mapView.onStop() }
+            guard { mapView.onDestroy() }
         }
     }
+    if (failed) return
+    if (loaded) {
+        LaunchedEffect(mapView, pins, selectedPinId, drawRoutePolyline, routePolyline) {
+            guard {
+                val aMap = mapView.map ?: return@guard
+                aMap.clear()
 
-    LaunchedEffect(aMapRef, cameraResetToken) {
-        if (cameraResetToken > 0) {
-            aMapRef?.animateCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
-        }
-    }
+                if (drawRoutePolyline && (routePolyline.size >= 2 || pins.size >= 2)) {
+                    val latLngs =
+                        if (routePolyline.size >= 2) routePolyline
+                        else pins.map { LatLng(it.lat, it.lng) }
+                    aMap.addPolyline(
+                        PolylineOptions()
+                            .addAll(latLngs)
+                            .width(12f)
+                            .color(0xFF39806B.toInt())
+                    )
+                }
 
-    LaunchedEffect(aMapRef, cameraMoveToken) {
-        if (cameraMoveToken > 0 && cameraTarget != null) {
-            aMapRef?.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraTarget.first, cameraTarget.second))
-        }
-    }
+                pins.forEach { pin ->
+                    val pos = LatLng(pin.lat, pin.lng)
 
-    LaunchedEffect(aMapRef, showMyLocationDot) {
-        val aMap = aMapRef ?: return@LaunchedEffect
-        if (showMyLocationDot) {
-            val style = MyLocationStyle().apply {
-                myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
-                interval(4000L)
-                strokeColor(0x552878DA)
-                radiusFillColor(0x222878DA)
-                strokeWidth(2f)
-            }
-            aMap.myLocationStyle = style
-            aMap.isMyLocationEnabled = true
-            aMap.setOnMyLocationChangeListener { loc ->
-                if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
-                    latestOnMyLoc?.invoke(LatLng(loc.latitude, loc.longitude))
+                    val isSelected = pin.id == selectedPinId
+                    val (icon, anchorY) = when {
+                        pin.imageResId != null || !pin.imageFilePath.isNullOrBlank() -> createSpotCardMarkerIcon(context, pin, isSelected) to 1.0f
+                        pin.badgeNumber != null -> createNumberMarkerIcon(context, pin.badgeNumber, isSelected) to 0.5f
+                        else -> createPillMarkerIcon(context, pin.title, isSelected) to 0.5f
+                    }
+                    val marker = aMap.addMarker(
+                        MarkerOptions()
+                            .position(pos)
+                            .icon(icon)
+                            .anchor(0.5f, anchorY)
+                            .zIndex(if (isSelected) 20f else 2f)
+                    )
+                    marker?.tag = pin.id
                 }
             }
-        } else {
-            aMap.isMyLocationEnabled = false
         }
-    }
-
-    LaunchedEffect(aMapRef, pins, selectedPinId, drawRoutePolyline) {
-        val aMap = aMapRef ?: return@LaunchedEffect
-        aMap.clear()
-
-        if (drawRoutePolyline && pins.size >= 2) {
-            val latLngs = pins.map { LatLng(it.lat, it.lng) }
-            aMap.addPolyline(
-                PolylineOptions()
-                    .addAll(latLngs)
-                    .width(12f)
-                    .color(0xFFFF6B6B.toInt())
-                    .lineJoinType(PolylineOptions.LineJoinType.LineJoinRound)
-                    .lineCapType(PolylineOptions.LineCapType.LineCapRound)
-            )
-        }
-
-        val boundsBuilder = LatLngBounds.Builder()
-        pins.forEach { pin ->
-            val pos = LatLng(pin.lat, pin.lng)
-            boundsBuilder.include(pos)
-            val isSelected = pin.id == selectedPinId
-            val (icon, anchorY) = when {
-                pin.imageResId != null || !pin.imageFilePath.isNullOrBlank() -> createSpotCardMarkerIcon(context, pin, isSelected) to 1.0f
-                pin.badgeNumber != null -> createNumberMarkerIcon(context, pin.badgeNumber, isSelected) to 0.5f
-                else -> createPillMarkerIcon(context, pin.title, isSelected) to 0.5f
-            }
-            val marker = aMap.addMarker(
-                MarkerOptions()
-                    .position(pos)
-                    .icon(icon)
-                    .anchor(0.5f, anchorY)
-                    .zIndex(if (isSelected) 20f else 2f)
-            )
-            marker?.`object` = pin.id
-        }
-
-        if (pins.isEmpty()) {
-            aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
-        } else if (drawRoutePolyline) {
-            if (pins.size == 1) {
-                val only = pins.first()
-                aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(only.lat, only.lng), 13.5f))
-            } else {
-                runCatching {
-                    val pad = (60 * context.resources.displayMetrics.density).toInt()
-                    aMap.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), pad))
-                }
-            }
-        } else if (!hasFittedInitial) {
-            hasFittedInitial = true
-            aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
-        } else if (selectedPinId != null) {
-            val sel = pins.firstOrNull { it.id == selectedPinId }
-            if (sel != null) {
-                aMap.animateCamera(CameraUpdateFactory.newLatLng(LatLng(sel.lat, sel.lng)))
-            }
-        }
-    }
-
-    Box(modifier = modifier.fillMaxSize()) {
-        AndroidView(
-            factory = {
-                mapView.also { mv ->
-                    val aMap = mv.map
-                    aMap.mapType = AMap.MAP_TYPE_NORMAL
-                    aMap.uiSettings.apply {
-                        isZoomControlsEnabled = false
-                        isCompassEnabled = false
-                        isScaleControlsEnabled = true
-                        isMyLocationButtonEnabled = false
-                        isScrollGesturesEnabled = interactive
-                        isZoomGesturesEnabled = interactive
-                        isRotateGesturesEnabled = interactive
-                        isTiltGesturesEnabled = interactive
-                    }
-                    aMap.setOnMarkerClickListener { marker ->
-                        val id = marker.`object` as? String
-                        if (id != null) latestOnSelect(id)
-                        true
-                    }
-                    aMap.setOnMapClickListener {
-                        latestOnMapClick()
-                    }
+        LaunchedEffect(mapView, pins, autoFitBounds, drawRoutePolyline) {
+            guard {
+                val aMap = mapView.map ?: return@guard
+                val boundsBuilder = LatLngBounds.Builder()
+                pins.forEach { boundsBuilder.include(LatLng(it.lat, it.lng)) }
+                if (pins.isEmpty()) {
                     aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
-                    aMapRef = aMap
+                } else if (drawRoutePolyline || autoFitBounds) {
+                    if (pins.distinctBy { it.lat to it.lng }.size == 1) {
+                        val only = pins.first()
+                        aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(only.lat, only.lng), 13.5f))
+                    } else if (mapView.width > 0 && mapView.height > 0) {
+                        val pad = minOf((64 * context.resources.displayMetrics.density).toInt(), mapView.height / 3, mapView.width / 3)
+                        aMap.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), pad))
+                    } else {
+                        val bounds = boundsBuilder.build()
+                        val center = LatLng(
+                            (bounds.southwest.latitude + bounds.northeast.latitude) / 2.0,
+                            (bounds.southwest.longitude + bounds.northeast.longitude) / 2.0
+                        )
+                        aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(center, 13f))
+                    }
                 }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+            }
+        }
+        LaunchedEffect(mapView, cameraResetToken) {
+            if (cameraResetToken > 0) guard {
+                mapView.map?.animateCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
+            }
+        }
+        LaunchedEffect(mapView, cameraMoveToken) {
+            if (cameraMoveToken != 0 && cameraTarget != null) guard {
+                mapView.map?.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraTarget.first, cameraTarget.second))
+            }
+        }
+        LaunchedEffect(mapView, showMyLocationDot) {
+            val aMap = mapView.map ?: return@LaunchedEffect
+            if (showMyLocationDot && LocationHelper.hasLocationPermission(context)) guard {
+                aMap.setOnMyLocationChangeListener { loc ->
+                    if (loc != null) latestOnMyLoc?.invoke(LatLng(loc.latitude, loc.longitude))
+                }
+                aMap.isMyLocationEnabled = true
+            } else if (aMap.isMyLocationEnabled) guard {
+                aMap.isMyLocationEnabled = false
+            }
+        }
+    }
+    Box(modifier=modifier.fillMaxSize()) {
+        AndroidView(factory={mapView},modifier=Modifier.fillMaxSize())
 
-        if (BuildConfig.AMAP_API_KEY.isBlank()) {
+        if (!BuildConfig.HAS_MAP_KEY) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -288,7 +325,7 @@ fun AMapComposeView(
                     Icon(Icons.Rounded.Info, contentDescription = null, tint = CoralPrimary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "请先在 local.properties 配置 amap.api.key",
+                        text = "请先在 local.properties 配置 tencent.map.key",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = InkPrimary
@@ -307,7 +344,7 @@ fun AMapComposeView(
  */
 private fun createSpotCardMarkerIcon(
     context: Context,
-    pin: AMapPinItem,
+    pin: MapPinItem,
     selected: Boolean
 ): BitmapDescriptor {
     val d = context.resources.displayMetrics.density
@@ -346,6 +383,9 @@ private fun createSpotCardMarkerIcon(
         color = if (selected) pin.cardAccentColor else pin.cardBgColor
     }
     canvas.drawPath(pointerPath, pointerPaint)
+    val tipY = cardRect.bottom + pointerH
+    canvas.drawCircle(cardRect.centerX(), tipY, 5f * d, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE })
+    canvas.drawCircle(cardRect.centerX(), tipY, 3.5f * d, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pin.cardAccentColor })
 
     // 3. 顶部圆角实拍封面图
     val photoRect = RectF(
@@ -470,7 +510,7 @@ private fun createNumberMarkerIcon(context: Context, number: Int, selected: Bool
         style = Paint.Style.FILL
     }
     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFF6B6B.toInt()
+        color = 0xFF39806B.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 2.5f * d
     }
@@ -508,12 +548,12 @@ private fun createPillMarkerIcon(context: Context, label: String, selected: Bool
         color = if (selected) 0xFF222536.toInt() else 0xFFFFFFFF.toInt()
     }
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (selected) 0xFFFF6B6B.toInt() else 0xFFE2DFD8.toInt()
+        color = if (selected) 0xFF39806B.toInt() else 0xFFE2DFD8.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 1.4f * d
     }
     val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (selected) 0xFFFF6B6B.toInt() else 0xFF2EB886.toInt()
+        color = if (selected) 0xFF39806B.toInt() else 0xFF2EB886.toInt()
     }
 
     canvas.drawRoundRect(rect, h / 2f, h / 2f, bgPaint)
@@ -527,7 +567,7 @@ private fun createPillMarkerIcon(context: Context, label: String, selected: Bool
 
 /**
  * 旗舰级空间探索地图组件（四层空间引擎驱动）：
- * - 实时监听高德地图相机缩放与平移（onCameraChangeFinish）
+ * - 实时监听腾讯地图相机缩放与平移（onCameraChangeFinish）
  * - 使用真实 aMap.projection.toScreenLocation 执行屏幕空间 AABB 碰撞避让
  * - 自动渲染 4 种精致层级标点：
  *   1. CityBubble（zoom < 8.5）：全国城市热力气泡，点击丝滑飞入该城
@@ -562,9 +602,10 @@ fun SpatialExploreMapView(
     val latestSelectedId by rememberUpdatedState(selectedSpotId)
 
     val mapView = remember {
-        MapView(context).apply { onCreate(Bundle()) }
+        ensureTencentMapInitialized(context)
+        TextureMapView(context)
     }
-    var aMapRef by remember { mutableStateOf<AMap?>(null) }
+    var aMapRef by remember { mutableStateOf<TencentMap?>(null) }
     var cameraRevision by remember { mutableStateOf(0) }
     var currentZoom by remember { mutableStateOf(defaultZoom) }
 
@@ -576,20 +617,23 @@ fun SpatialExploreMapView(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> mapView.onResume()
                 Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onPause()
+            val state = lifecycleOwner.lifecycle.currentState
+            if (state.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
+            if (state.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
             mapView.onDestroy()
         }
     }
 
     LaunchedEffect(aMapRef, cameraMoveToken) {
-        if (cameraMoveToken > 0 && cameraTarget != null) {
+        if (cameraMoveToken != 0 && cameraTarget != null) {
             aMapRef?.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraTarget.first, cameraTarget.second))
         }
     }
@@ -597,14 +641,6 @@ fun SpatialExploreMapView(
     LaunchedEffect(aMapRef, showMyLocationDot) {
         val aMap = aMapRef ?: return@LaunchedEffect
         if (showMyLocationDot) {
-            val style = MyLocationStyle().apply {
-                myLocationType(MyLocationStyle.LOCATION_TYPE_SHOW)
-                interval(4000L)
-                strokeColor(0x552878DA)
-                radiusFillColor(0x222878DA)
-                strokeWidth(2f)
-            }
-            aMap.myLocationStyle = style
             aMap.isMyLocationEnabled = true
             aMap.setOnMyLocationChangeListener { loc ->
                 if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
@@ -616,7 +652,7 @@ fun SpatialExploreMapView(
         }
     }
 
-    // 相机停止或数据/筛选变化时，执行四层空间引擎布局并刷新高德标点
+    // 相机停止或数据/筛选变化时，执行四层空间引擎布局并刷新腾讯标点
     LaunchedEffect(aMapRef, spots, followedAuthors, selectedSpotId, cameraRevision) {
         val aMap = aMapRef ?: return@LaunchedEffect
         val zoom = aMap.cameraPosition?.zoom ?: currentZoom
@@ -664,7 +700,7 @@ fun SpatialExploreMapView(
                             .anchor(0.5f, 1.0f)
                             .zIndex(12f)
                     )
-                    marker?.`object` = item.id
+                    marker?.tag = item.id
                     markerActions[item.id] = {
                         aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(item.lat, item.lng), item.targetZoom))
                     }
@@ -678,7 +714,7 @@ fun SpatialExploreMapView(
                             .anchor(0.5f, 1.0f)
                             .zIndex(14f)
                     )
-                    marker?.`object` = item.id
+                    marker?.tag = item.id
                     markerActions[item.id] = {
                         aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(item.lat, item.lng), item.targetZoom))
                     }
@@ -692,7 +728,7 @@ fun SpatialExploreMapView(
                             .anchor(0.5f, 0.5f)
                             .zIndex(5f)
                     )
-                    marker?.`object` = item.id
+                    marker?.tag = item.id
                     markerActions[item.id] = {
                         latestOnSpotSelected(item.spot)
                     }
@@ -712,7 +748,7 @@ fun SpatialExploreMapView(
                             .anchor(0.5f, 1.0f)
                             .zIndex(if (isSelected) 28f else if (item.isStacked) 16f else 10f)
                     )
-                    marker?.`object` = item.id
+                    marker?.tag = item.id
                     markerActions[item.id] = {
                         latestOnSpotSelected(item.spot)
                     }
@@ -727,12 +763,12 @@ fun SpatialExploreMapView(
         AndroidView(
             factory = {
                 mapView.also { mv ->
-                    val aMap = mv.map
-                    aMap.mapType = AMap.MAP_TYPE_NORMAL
+                    val aMap = mv.map ?: return@also
+                    aMap.mapType = TencentMap.MAP_TYPE_NORMAL
                     aMap.uiSettings.apply {
                         isZoomControlsEnabled = false
                         isCompassEnabled = false
-                        isScaleControlsEnabled = true
+                        isScaleViewEnabled = true
                         isMyLocationButtonEnabled = false
                         isScrollGesturesEnabled = true
                         isZoomGesturesEnabled = true
@@ -740,23 +776,23 @@ fun SpatialExploreMapView(
                         isTiltGesturesEnabled = true
                     }
                     aMap.setOnMarkerClickListener { marker ->
-                        val id = marker.`object` as? String
+                        val id = marker.tag as? String
                         if (id != null) markerActions[id]?.invoke()
                         true
                     }
                     aMap.setOnMapClickListener {
                         latestOnMapClick()
                     }
-                    aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
+                    aMap.setOnCameraChangeListener(object : TencentMap.OnCameraChangeListener {
                         override fun onCameraChange(position: CameraPosition?) = Unit
-                        override fun onCameraChangeFinish(position: CameraPosition?) {
+                        override fun onCameraChangeFinished(position: CameraPosition?) {
                             if (position != null) {
                                 currentZoom = position.zoom
                             }
                             cameraRevision++
                         }
                     })
-                    aMap.setOnMapLoadedListener {
+                    aMap.setOnMapLoadedCallback {
                         cameraRevision++
                     }
                     aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))

@@ -8,6 +8,7 @@ from typing import AsyncGenerator
 import httpx
 
 from app.core.config import get_settings
+from app.services.planner_service import audit_plan
 from app.services.route_service import haversine_meters
 
 KNOWN_POIS = [
@@ -355,11 +356,24 @@ async def parse_travel_note(raw_text_or_url: str) -> dict:
                 }
             )
         if out_pois:
+            days_map: dict[int, list[dict]] = {}
+            for p in out_pois:
+                days_map.setdefault(p["day_index"], []).append(
+                    {
+                        "name": p["title"],
+                        "city": city,
+                        "lat": p["lat"],
+                        "lng": p["lng"],
+                        "start_time": p["start_time"],
+                    }
+                )
+            days_plan = [{"day": d, "stops": st} for d, st in sorted(days_map.items())]
             return {
                 "detected_city": city,
                 "suggested_title": str(llm_res.get("suggested_title") or f"攻略解析 · {city}精华路线")[:32],
                 "suggested_days": max(1, min(14, int(llm_res.get("suggested_days") or max(p["day_index"] for p in out_pois)))),
                 "extracted_pois": out_pois,
+                "audit": audit_plan(days_plan),
             }
 
     # 降级本地规则抽取
@@ -393,24 +407,106 @@ async def parse_travel_note(raw_text_or_url: str) -> dict:
     if not extracted:
         extracted = [p for p in KNOWN_POIS if p["city"] == city][:3] or KNOWN_POIS[:3]
 
+    out_fallback = [
+        {
+            "day_index": 1 + idx // 2,
+            "poi_id": p["poi_id"],
+            "title": p["name"],
+            "event_type": p["event_type"],
+            "lat": p["lat"],
+            "lng": p["lng"],
+            "start_time": f"{10 + (idx % 2) * 4:02d}:00",
+            "note": p["highlight"],
+        }
+        for idx, p in enumerate(extracted)
+    ]
+    days_map: dict[int, list[dict]] = {}
+    for p in out_fallback:
+        days_map.setdefault(p["day_index"], []).append(
+            {"name": p["title"], "city": city, "lat": p["lat"], "lng": p["lng"], "start_time": p["start_time"]}
+        )
     return {
         "detected_city": city,
         "suggested_title": f"攻略解析 · {city}精华路线",
         "suggested_days": max(1, (len(extracted) + 1) // 2),
-        "extracted_pois": [
-            {
-                "day_index": 1 + idx // 2,
-                "poi_id": p["poi_id"],
-                "title": p["name"],
-                "event_type": p["event_type"],
-                "lat": p["lat"],
-                "lng": p["lng"],
-                "start_time": f"{10 + (idx % 2) * 4:02d}:00",
-                "note": p["highlight"],
-            }
-            for idx, p in enumerate(extracted)
-        ],
+        "extracted_pois": out_fallback,
+        "audit": audit_plan([{"day": d, "stops": st} for d, st in sorted(days_map.items())]),
     }
+
+
+async def generate_pet_visit_card(
+    my_nickname: str,
+    my_pet: str,
+    target_nickname: str,
+    target_pet: str,
+    intent: str = "交换私藏去处",
+    city: str = "西安",
+    featured_place: str = "曲江隐世咖啡",
+) -> dict:
+    """M6.3 使用后端 DeepSeek 生成真实双宠串门破冰卡片（支持无 Key 时的确定性降级）。"""
+    system = (
+        "你是 WanderPop 的 AI 宠物社交串门导演，请编写一段两只宠物自然破冰的 JSON 卡片："
+        '{"match_score": 92, "tags": ["标签1", "标签2", "标签3"], '
+        '"pet_opening": "我方宠物开场白", "target_reply": "对方宠物回复", "topic": "共同话题标题"}'
+    )
+    user_msg = (
+        f"意图：{intent}；我方：{my_nickname}（宠物{my_pet}）；"
+        f"对方：{target_nickname}（宠物{target_pet}，常驻{city}，私藏去处{featured_place}）。"
+    )
+    llm_res = await _call_deepseek_json(system, user_msg, timeout=18.0)
+    if llm_res and llm_res.get("pet_opening") and llm_res.get("target_reply"):
+        score = max(78, min(99, int(llm_res.get("match_score") or 91)))
+        return {
+            "source": "deepseek",
+            "match_score": score,
+            "match_badge": f"契合度 {score}%",
+            "tags": [str(x) for x in (llm_res.get("tags") or [intent, city])[:3]],
+            "pet_opening": str(llm_res["pet_opening"]),
+            "target_reply": str(llm_res["target_reply"]),
+            "topic": str(llm_res.get("topic") or intent)[:20],
+            "spot_place": featured_place,
+        }
+    return {
+        "source": "fallback",
+        "match_score": 91,
+        "match_badge": "契合度 91%",
+        "tags": [intent[:6], city, "慢游同频"],
+        "pet_opening": f"嗨 {target_pet}！我家{my_nickname}今天想「{intent}」，听说你们很懂{city}的小众好去处～",
+        "target_reply": f"太巧啦！我家{target_nickname}最近超爱去{featured_place}，氛围超松弛，要不要聊聊？",
+        "topic": f"一起探访{featured_place}"[:20],
+        "spot_place": featured_place,
+    }
+
+
+async def extract_memories_from_memos(memos: list[str], existing_memories: list[str] | None = None) -> dict:
+    """M6.4 从用户碎碎念中调用 DeepSeek 提炼长期有效的旅行偏好记忆。"""
+    existing = existing_memories or []
+    clean_memos = [m.strip() for m in memos if m and m.strip()]
+    if not clean_memos:
+        return {"source": "empty", "memories": [], "summary": "暂无新碎碎念可提炼"}
+
+    system = (
+        "你是旅行偏好提炼助手。阅读用户碎碎念，提炼 1-3 条简短长期偏好（每条 8-16 字），勿与已有记忆重复。"
+        '严格返回 JSON：{"memories": ["偏好1", "偏好2"], "summary": "一句温暖总结"}'
+    )
+    user_msg = f"已有记忆：{'；'.join(existing) or '无'}\n近期碎碎念：\n" + "\n".join(f"- {m}" for m in clean_memos[:10])
+    llm_res = await _call_deepseek_json(system, user_msg, timeout=18.0)
+    if llm_res and isinstance(llm_res.get("memories"), list):
+        fresh = [str(x).strip() for x in llm_res["memories"] if str(x).strip()][:3]
+        return {
+            "source": "deepseek",
+            "memories": fresh,
+            "summary": str(llm_res.get("summary") or f"已提炼 {len(fresh)} 条偏好记忆"),
+        }
+    fallback = []
+    joined = " ".join(clean_memos)
+    if "海" in joined or "日落" in joined:
+        fallback.append("偏爱傍晚去海边看日落拍照")
+    if "咖啡" in joined or "雨" in joined:
+        fallback.append("雨天喜欢躲进安静的咖啡馆听雨")
+    if not fallback:
+        fallback.append(clean_memos[0][:16])
+    return {"source": "fallback", "memories": fallback[:3], "summary": f"已为你提炼 {len(fallback)} 条旅行偏好"}
 
 
 async def scan_post_for_spots(title: str, body_text: str, fallback_lat: float, fallback_lng: float) -> dict:

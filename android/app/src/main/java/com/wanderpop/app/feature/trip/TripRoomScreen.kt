@@ -65,9 +65,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.amap.api.maps.model.LatLng
-import com.wanderpop.app.core.map.AMapComposeView
-import com.wanderpop.app.core.map.AMapPinItem
+import com.tencent.tencentmap.mapsdk.maps.model.LatLng
+import com.wanderpop.app.core.map.TencentMapComposeView
+import com.wanderpop.app.core.map.MapPinItem
 import com.wanderpop.app.data.model.CandidatePoiUiModel
 import com.wanderpop.app.data.model.ChecklistItemUiModel
 import com.wanderpop.app.data.model.EventType
@@ -146,11 +146,11 @@ fun TripRoomScreen(
     val currentTrip = trip ?: return
 
     Column(modifier = Modifier.fillMaxSize().background(CanvasPorcelain).imePadding()) {
-        // 上半屏：真实高德 3D 地图 + 悬浮返回/成员/分享顶栏
+        // 上半屏：真实腾讯 3D 地图 + 悬浮返回/成员/分享顶栏
         Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
             val dayPins = remember(dayEvents) {
                 dayEvents.mapIndexed { idx, ev ->
-                    AMapPinItem(
+                    MapPinItem(
                         id = ev.id,
                         title = ev.title,
                         subtitle = "${ev.startTime} · ${ev.eventType.label}",
@@ -160,7 +160,7 @@ fun TripRoomScreen(
                     )
                 }
             }
-            AMapComposeView(
+            TencentMapComposeView(
                 pins = dayPins,
                 selectedPinId = selectedEventId,
                 onPinSelected = { id -> selectedEventId = id },

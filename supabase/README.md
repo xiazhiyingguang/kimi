@@ -30,3 +30,31 @@ supabase functions deploy social-engine
 supabase functions deploy planner-engine
 supabase functions deploy ai-engine
 ```
+
+
+## Agent 社交升级部署
+
+先在目标 Supabase 项目执行 [20261226163252_agent_social_matching_dialogue_icebreaker.sql](migrations/20261226163252_agent_social_matching_dialogue_icebreaker.sql) 与 [20261226164540_optimize_agent_social_rls_policies.sql](migrations/20261226164540_optimize_agent_social_rls_policies.sql)，再部署以下两个函数：
+
+```bash
+supabase functions deploy ai-engine
+supabase functions deploy social-engine
+```
+
+迁移为串门卡片保存匹配维度、三轮分身交流和来访信息，为真人会话保存双宠破冰简报，并限制客户端只能读取本人的串门卡片及更新状态。来访日志由服务端过滤后返回。
+
+契合度使用目的地 35 分、日期重叠 20 分、旅行节奏 20 分、雷区 15 分和旅行兴趣 10 分。未确认的信息不获得对应分数；未明确开放试聊和存在明确或高风险雷区冲突的用户会被筛除。行程绑定要求存在同目的地计划。严格把关模式要求至少 45 分。历史卡片保留为历史记录。
+
+本地可执行匹配算法和 Edge 交互回归测试（Node.js 24，交互测试使用内存数据库与模型响应模拟）：
+
+```bash
+node --test supabase/functions/ai-engine/matching.test.ts supabase/tests/agent-social.integration.test.mjs
+```
+
+### 线上部署与验收（2026-12-27 北京时间）
+
+- 生产项目 wanderpop：`yexhjqpmdkttjibqhdgh`。
+- 两份迁移已登记，`ai-engine` v7、`social-engine` v3 已部署并核验源码一致，JWT 校验保留。
+- 最终双账号真实接口测试 21 项全部通过，见 [验收记录](tests/live-agent-social-9d60c9454f.json)。
+- 第一轮与第二轮的四个临时账号、关联记录及测试地点已清理；生产用户、串门卡片、会话数量恢复至验收前的 16、8、13。
+- 移动端 APK 由用户自行安装，实机 UI 尚未重新验证。

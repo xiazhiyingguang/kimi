@@ -97,6 +97,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.okhttp.sse)
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     implementation(libs.tencent.map)
     implementation(libs.tencent.foundation)

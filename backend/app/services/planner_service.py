@@ -145,8 +145,8 @@ def enrich_stop(raw: dict[str, Any], fallback_city: str = "西安") -> PoiSpec:
         close_min=k.close_min if k else (1380 if is_night else 1320),
         best_start_min=k.best_start_min if k else (1110 if is_night else 600),
         duration_min=max(30, min(240, int(dur))),
-        is_indoor=bool(raw["is_indoor"]) if raw.get("is_indoor") is not None else (k.is_indoor if k else is_indoor_inf),
-        is_meal=bool(raw["is_meal"]) if raw.get("is_meal") is not None else (k.is_meal if k else is_meal_inf),
+        is_indoor=bool(k.is_indoor) if k else bool(raw.get("is_indoor") or is_indoor_inf),
+        is_meal=bool(k.is_meal) if k else bool(raw.get("is_meal") or is_meal_inf),
         closed_weekdays=k.closed_weekdays if k else ((0,) if "博物" in name else ()),
         intensity=k.intensity if k else (1 if is_indoor_inf else 2),
         queue_min=k.queue_min if k else 10,
@@ -296,6 +296,7 @@ def audit_plan(
     travel_mode: str = "walking",
     start_weekday: int | None = None,
     rain_window: tuple[int, int] | None = None,
+    rain_day: int | None = None,
 ) -> dict[str, Any]:
     """M7.2 可解释行程体检判官：检查闭馆日、亮灯/开放窗、降雨暴露、排队雷区、早起/步数/折返/午饭。"""
     t0 = time.perf_counter()
@@ -365,7 +366,7 @@ def audit_plan(
                     "suggestion": "调整至开放时段内或运行智能重排。",
                 })
 
-            if rain_window and not st.is_indoor:
+            if rain_window and (rain_day is None or rain_day == day_num) and not st.is_indoor:
                 rs, re = rain_window
                 if start_m < re and end_m > rs:
                     deductions += 20
@@ -712,7 +713,7 @@ def repair_day_local(
         parts.append(f"{len(time_shifted)} 站时段微调")
     lock_text = f"第 {'、'.join(map(str, locked_days))} 天 100% 锁定未动" if locked_days else "单日局部重排"
 
-    audit = audit_plan(final_days, fl, travel_mode, sw, rain_tuple)
+    audit = audit_plan(final_days, fl, travel_mode, sw, rain_tuple, rain_day=target_day)
     return {
         "ok": True,
         "solver": "ortools_cp_sat",

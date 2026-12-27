@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -85,8 +86,14 @@ private fun PreferenceRow(
 }
 
 @Composable
-private fun Toggle(s: Studio, key: String, title: String, info: String = "") {
-    val value = s.flag(key, key == "防套话隐私保护")
+private fun Toggle(
+    s: Studio,
+    key: String,
+    title: String,
+    info: String = "",
+    default: Boolean = key == "防套话隐私保护",
+) {
+    val value = s.flag(key, default)
     PreferenceRow(title, info, action = { s.toggle(key, !value) }) {
         Switch(
             value,
@@ -165,8 +172,20 @@ fun Preferences(s: Studio, page: String) {
                         "串门与试聊权限" -> {
                             Section("附近的人")
                             Rhythm(s, listOf("同城范围"))
+                            Section("我的分身社交性格")
+                            listOf("热情破冰官", "挑剔美食家", "佛系慢游党").forEachIndexed { i, title ->
+                                PreferenceRow(title, action = { s.updatePref("社交性格", i.toFloat()) }) {
+                                    RadioButton((s.data.prefs["社交性格"] ?: 0f).toInt() == i, { s.updatePref("社交性格", i.toFloat()) })
+                                }
+                            }
+                            Section("把关严格度")
+                            listOf("随和", "均衡", "严格").forEachIndexed { i, title ->
+                                PreferenceRow(title, action = { s.updatePref("把关严格度", i.toFloat()) }) {
+                                    RadioButton((s.data.prefs["把关严格度"] ?: 1f).toInt() == i, { s.updatePref("把关严格度", i.toFloat()) })
+                                }
+                            }
                             Section("互动方式")
-                            Toggle(s, "允许他人试聊我的宠物", "允许试聊", "其他人可以先和${s.data.pet}聊聊")
+                            Toggle(s, "允许他人试聊我的宠物", "允许试聊", "其他人可以先和${s.data.pet}聊聊，使用旅行偏好与待出发行程做匹配")
                             Toggle(s, "携带公开笔记串门", "分享公开笔记", "串门时，把已公开的笔记作为话题")
                             Toggle(s, "防套话隐私保护", "保护私人信息", "遇到住址、联系方式等问题时拒绝回答")
                             PreferenceRow(
@@ -199,7 +218,7 @@ private fun TravelOptions(s: Studio) {
             title,
             icon =
                 listOf(
-                    Icons.Rounded.DirectionsWalk,
+                    Icons.AutoMirrored.Rounded.DirectionsWalk,
                     Icons.Rounded.DirectionsBus,
                     Icons.Rounded.DirectionsCar,
                 )[i],
@@ -283,7 +302,14 @@ private fun Account(s: Studio) {
     ) {
         Label("检测", 13, Forest, true)
     }
-    Toggle(s, "允许使用本地偏好生成建议", "个性化建议", "已同步云端偏好与雷区配置")
+    val prefEnabled = s.flag("允许使用本地偏好生成建议", true)
+    Toggle(
+        s,
+        "允许使用本地偏好生成建议",
+        "个性化建议",
+        if (prefEnabled) "已启用 · 同步云端偏好与雷区用于智能排程" else "已关闭 · 仅使用通用规则生成行程",
+        default = true,
+    )
     if(BuildConfig.HAS_MAP_KEY) PreferenceRow("使用腾讯地图","在探索和行程中加载在线地图",action={s.selectMap(!s.useOnlineMap)}) {
         Switch(s.useOnlineMap,null)
     }

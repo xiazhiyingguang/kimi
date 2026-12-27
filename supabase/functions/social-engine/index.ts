@@ -52,6 +52,144 @@ Deno.serve(async (req: Request) => {
 
   const callerName = callerProfile?.nickname || "旅友";
 
+  if (action === "incoming_visits") {
+    const { data, error } = await admin.from("visit_cards").select("*")
+      .eq("target_user_id", callerId).order("created_at", { ascending: false }).limit(100);
+    if (error) return jsonResp({ error: error.message }, 500);
+    return jsonResp({ ok: true, cards: (data ?? []).filter(c => c.visitor_pet_name && Array.isArray(c.dialogue) && c.dialogue.length)
+      .map(({ intent, bound_plan_id, ...card }) => card) });
+  }
+
+  if (action === "start_trial") {
+    const id = String(body.card_id ?? "");
+    const { data: card, error: cardErr } = await admin.from("visit_cards").select("*")
+      .eq("id", id).eq("owner_user_id", callerId).maybeSingle();
+    if (cardErr || !card) return jsonResp({ error: "串门卡片不存在" }, 404);
+    const { data: pref, error: prefErr } = await admin.from("user_preferences").select("flags")
+      .eq("user_id", card.target_user_id).maybeSingle();
+    if (prefErr || pref?.flags?.["允许他人试聊我的宠物"] !== true) return jsonResp({ error: "对方当前未开放宠物试聊" }, 403);
+    if (pref.flags["携带公开笔记串门"] !== true && card.spot_place) return jsonResp({ error: "对方已调整笔记分享权限，请重新串门" }, 403);
+    if (card.spot_post_id) {
+      const post = await admin.from("explore_posts").select("id").eq("id", card.spot_post_id)
+        .eq("author_id", card.target_user_id).eq("is_public", true).maybeSingle();
+      if (post.error || !post.data) return jsonResp({ error: "推荐笔记已调整可见范围，请重新串门" }, 403);
+    }
+    const { data: existing, error: existingErr } = await admin.from("chat_conversations").select("*")
+      .eq("owner_user_id", callerId).eq("kind", "pet_trial").eq("peer_user_id", card.target_user_id)
+      .limit(1).maybeSingle();
+    if (existingErr) return jsonResp({ error: existingErr.message }, 500);
+    let conversation = existing;
+    if (!conversation) {
+      const conv = {
+        id: `conv_trial_${callerId}_${card.target_user_id}`,
+        kind: "pet_trial", owner_user_id: callerId, peer_user_id: card.target_user_id,
+        title: card.target_pet_name, subtitle: `AI 试聊 · ${card.target_nickname}的宠物`,
+        avatar_key: `visitor_${card.avatar_slot}`, avatar_slot: card.avatar_slot, topic: card.topic,
+        unread_count: 0, last_message_preview: card.target_reply,
+      };
+      const { data, error } = await admin.from("chat_conversations").upsert(conv, { onConflict: "id", ignoreDuplicates: true }).select("*").maybeSingle();
+      if (error) return jsonResp({ error: error.message }, 500);
+      conversation = data ?? (await admin.from("chat_conversations").select("*").eq("id", conv.id).single()).data;
+    }
+    if (!conversation) return jsonResp({ error: "试聊会话创建失败" }, 500);
+    const { error: seedErr } = await admin.from("chat_messages").upsert({
+      id: `msg_trial_${id}`, conversation_id: conversation.id,
+      sender_id: card.target_user_id, sender_name: card.target_pet_name, is_mine: false,
+      content: `我是${card.target_pet_name}，刚才串门聊到：${card.target_reply}`,
+      place_ref: card.spot_post_id || card.spot_place || null,
+    }, { onConflict: "id", ignoreDuplicates: true });
+    if (seedErr) return jsonResp({ error: seedErr.message }, 500);
+    const { error: statusErr } = await admin.from("visit_cards").update({ status: "tried" }).eq("id", id).eq("owner_user_id", callerId);
+    if (statusErr) return jsonResp({ error: statusErr.message }, 500);
+    return jsonResp({ ok: true, conversation });
+  }
+
+  if (action === "unlock_trial") {
+    const trialId = String(body.conversation_id ?? "");
+    const { data: trial, error: trialErr } = await admin.from("chat_conversations").select("*")
+      .eq("id", trialId).eq("owner_user_id", callerId).eq("kind", "pet_trial").maybeSingle();
+    if (trialErr || !trial?.peer_user_id) return jsonResp({ error: "试聊会话不存在" }, 404);
+    const peerId = trial.peer_user_id;
+    const [peerRes, prefs, visitRes, historyRes, postsRes] = await Promise.all([
+      admin.from("app_users").select("id,nickname,pet_name,home_city,avatar_key,is_bot").eq("id", peerId).maybeSingle(),
+      admin.from("user_preferences").select("flags").eq("user_id", peerId).maybeSingle(),
+      admin.from("visit_cards").select("*").eq("owner_user_id", callerId).eq("target_user_id", peerId)
+        .eq("status", "tried").order("created_at", { ascending: false }).limit(1).maybeSingle(),
+      admin.from("chat_messages").select("content,is_mine,place_ref").eq("conversation_id", trialId)
+        .order("created_at", { ascending: false }).limit(30),
+      admin.from("explore_posts").select("id,place,city,tag").eq("author_id", peerId).eq("is_public", true),
+    ]);
+    for (const result of [peerRes, prefs, visitRes, historyRes, postsRes]) {
+      if (result.error) return jsonResp({ error: result.error.message }, 500);
+    }
+    const peer = peerRes.data;
+    if (!peer || prefs.data?.flags?.["允许他人试聊我的宠物"] !== true) return jsonResp({ error: "对方当前未开放宠物试聊" }, 403);
+    const card = visitRes.data;
+    const history = historyRes.data ?? [];
+    const posts = prefs.data.flags["携带公开笔记串门"] === true ? postsRes.data ?? [] : [];
+    const mine = history.filter(m => m.is_mine);
+    const replies = history.filter(m => !m.is_mine);
+    // Only extract shared public topics; never copy the private trial transcript into another person's room.
+    const discussed = posts.filter(p => replies.some(m => m.place_ref === p.id || m.place_ref === p.place || m.content.includes(p.place)));
+    const mutual = discussed.filter(p => mine.some(m => m.content.includes(p.place)));
+    const common: string[] = [];
+    if (Array.isArray(card?.match_dimensions)) {
+      for (const d of card.match_dimensions) {
+        const verified = d.points > 0 && (
+          ["目的地", "出行日期", "雷区"].includes(d.label) ||
+          (d.label === "旅行节奏" && d.detail === "旅行节奏相近") ||
+          (d.label === "旅行兴趣" && String(d.detail).startsWith("共同兴趣："))
+        );
+        if (verified) common.push(String(d.detail));
+      }
+    }
+    for (const post of mutual) common.unshift(`双方聊到 ${post.place}`);
+    const chosen = mutual[0] ?? discussed[0] ?? posts.find(p => p.id === card?.spot_post_id);
+    const topic = chosen?.place || "旅行兴趣和路线";
+    let icebreaker = {
+      common_points: [...new Set(common)].slice(0, 3),
+      suggested_place: chosen?.place || "",
+      place_ref: chosen?.id ?? null,
+      openers: [
+        `嗨，我们的宠物聊到了${topic}，你有什么推荐吗？`,
+        "你旅行时喜欢慢慢逛还是多打卡？我们可以互相参考路线。",
+        chosen ? `有机会的话，想和你交流一下去${topic}的路线，有哪些需要提前准备的？` : "最近有没有特别想去的地方？有机会一起交流行程吧。",
+      ],
+    };
+    // Use each existing room when present, preserving all human messages and the first shared brief.
+    const ensureRoom = async (owner: string, other: string, profile: any) => {
+      const existing = await admin.from("chat_conversations").select("*").eq("owner_user_id", owner)
+        .eq("kind", "direct").eq("peer_user_id", other).limit(1).maybeSingle();
+      if (existing.error) throw new Error(existing.error.message);
+      if (existing.data) {
+        if (existing.data.icebreaker) return existing.data;
+        const result = await admin.from("chat_conversations").update({ icebreaker }).eq("id", existing.data.id)
+          .is("icebreaker", null).select("*").maybeSingle();
+        if (result.error) throw new Error(result.error.message);
+        return result.data ?? (await admin.from("chat_conversations").select("*").eq("id", existing.data.id).single()).data;
+      }
+      const conv = {
+        id: `conv_dm_${uidShort(owner)}_${uidShort(other)}`, kind: "direct",
+        owner_user_id: owner, peer_user_id: other, title: profile?.nickname || "旅友",
+        subtitle: `真人好友 · ${profile?.home_city || "漫游中"}`, avatar_key: profile?.avatar_key || "art_me",
+        avatar_slot: 4, topic: trial.topic || "旅行交流", unread_count: owner === callerId ? 0 : 1,
+        last_message_preview: "双宠破冰简报已送达", icebreaker,
+      };
+      const result = await admin.from("chat_conversations").upsert(conv, { onConflict: "id", ignoreDuplicates: true }).select("*").maybeSingle();
+      if (result.error) throw new Error(result.error.message);
+      return result.data ?? (await admin.from("chat_conversations").select("*").eq("id", conv.id).single()).data;
+    };
+    try {
+      const conversation = await ensureRoom(callerId, peerId, peer);
+      if (!conversation) throw new Error("真人会话创建失败");
+      if (conversation.icebreaker) icebreaker = conversation.icebreaker;
+      if (!peer.is_bot && !(await ensureRoom(peerId, callerId, callerProfile))) throw new Error("对方破冰会话创建失败");
+      return jsonResp({ ok: true, conversation });
+    } catch (err) {
+      return jsonResp({ error: err instanceof Error ? err.message : String(err) }, 500);
+    }
+  }
+
   if (action === "start_direct") {
     const peerId = String(body.peer_user_id ?? "").trim();
     if (!peerId || peerId === callerId) {
@@ -229,6 +367,11 @@ Deno.serve(async (req: Request) => {
       .eq("owner_user_id", callerId)
       .maybeSingle();
     if (!conv) return jsonResp({ error: "会话不存在或无权发送" }, 403);
+
+    if (conv.kind === "pet_trial") {
+      const { data: pref, error } = await admin.from("user_preferences").select("flags").eq("user_id", conv.peer_user_id).maybeSingle();
+      if (error || pref?.flags?.["允许他人试聊我的宠物"] !== true) return jsonResp({ error: "对方当前未开放宠物试聊" }, 403);
+    }
 
     const nowIso = new Date().toISOString();
     const { data: savedMsg, error: insErr } = await admin

@@ -9,6 +9,8 @@ import com.wanderpop.app.BuildConfig
 import com.wanderpop.app.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -65,10 +67,11 @@ data class Plan(
     val id: String = "",
     val stopPlaces: List<String> = emptyList(),
     val stopDetails: List<PlanStop> = emptyList(),
+    val settings: TripSettings? = null,
     val coverKey: String = "",
 ) {
     fun resolvedStops(): List<PlanStop> {
-        if (stopDetails.isNotEmpty()) return stopDetails
+        if (stopDetails.isNotEmpty()) return stopDetails.filter { it.dayIndex >= 0 }
         val fromNames =
             stopPlaces.mapNotNull { name ->
                 places.firstOrNull { it.place == name || name.contains(it.place) }?.let { e ->
@@ -82,6 +85,11 @@ data class Plan(
             }
         }
     }
+
+    fun unplannedStops(): List<PlanStop> = stopDetails.filter { it.dayIndex == -1 }
+
+    fun allStopsIncludingPool(): List<PlanStop> =
+        if (stopDetails.isNotEmpty()) stopDetails else resolvedStops()
 
     fun stopsForDay(dayZeroIdx: Int): List<PlanStop> {
         val all = resolvedStops()
@@ -109,12 +117,12 @@ data class Plan(
                         startTime = st.startTime.ifBlank { "%02d:00".format(java.util.Locale.US, 10 + i * 2) },
                         endTime = st.endTime.ifBlank { "%02d:30".format(java.util.Locale.US, 11 + i * 2) },
                         durationMin = st.durationMin,
-                        isIndoor = st.isIndoor,
-                        isMeal = st.isMeal,
+                        isIndoor = st.isIndoor == true,
+                        isMeal = st.isMeal == true,
                         tip = st.tip,
                     )
                 }
-            PlannerDayDto(day = dIdx + 1, stops = stList)
+            PlannerDayDto(day = dIdx + 1, weekday = ((settings?.weekday ?: legacyWeekday(dates)) + dIdx) % 7, stops = stList)
         }
     }
 }
@@ -133,8 +141,8 @@ fun flattenPlannerDays(daysPlan: List<PlannerDayDto>): List<PlanStop> =
                 startTime = st.startTime,
                 endTime = st.endTime,
                 durationMin = st.durationMin,
-                isIndoor = st.isIndoor,
-                isMeal = st.isMeal,
+                isIndoor = st.isIndoor == true,
+                isMeal = st.isMeal == true,
                 tip = st.tip,
             )
         }
@@ -253,6 +261,9 @@ class Studio(app: Application) : AndroidViewModel(app) {
     var cloudPosts by mutableStateOf<List<Entry>>(emptyList())
         private set
     var cloudVisitCards by mutableStateOf<List<SupaVisitCard>>(emptyList())
+    var incomingVisits by mutableStateOf<List<SupaVisitCard>>(emptyList())
+    var incomingVisitError by mutableStateOf("")
+    var socialOpening by mutableStateOf(false)
         private set
     var cloudConversations by mutableStateOf<List<SupaConversation>>(emptyList())
         private set
@@ -360,14 +371,32 @@ class Studio(app: Application) : AndroidViewModel(app) {
         private set
     var routeCache by mutableStateOf<Map<String, LbsBatchRoute>>(emptyMap())
         private set
-    var routeLoadingKey by mutableStateOf("")
-        private set
+    private var routeLoadingKeys by mutableStateOf<Set<String>>(emptySet())
+    private var routeGeneration = 0
+    private val planWriteMutex = Mutex()
+    private var planRevision = 0L
+    private val pendingPlanMutations = mutableMapOf<String, Long>()
+    fun isRouteLoading(key: String): Boolean = key in routeLoadingKeys
+    var draftCity by mutableStateOf("")
     var draftEntry by mutableStateOf<Entry?>(null)
+    var draftTemplateStops by mutableStateOf<List<PlanStop>>(emptyList())
+    var draftTemplateTitle by mutableStateOf("")
+
+    fun openCreateFromTemplate(title: String, templateStops: List<PlanStop>) {
+        draftStop = null
+        draftEntry = null
+        draftCity = templateStops.firstOrNull()?.city.orEmpty().cityName()
+        draftTemplateTitle = title
+        draftTemplateStops = templateStops.distinctBy { it.name.trim() }
+        open("创建计划")
+    }
 
     // M7 Multi-Constraint Planner, Audit & Millisecond Local Repair state
     var planAudits by mutableStateOf<Map<String, PlannerAudit>>(emptyMap())
         private set
     var plannerBusy by mutableStateOf(false)
+        private set
+    var bannerPlanId by mutableStateOf("")
         private set
     var lastRepairBanner by mutableStateOf("")
         private set
@@ -377,56 +406,6 @@ class Studio(app: Application) : AndroidViewModel(app) {
         private set
     var aiStreamingText by mutableStateOf("")
         private set
-
-    fun parseGuideAndBuildPlan(
-        rawText: String,
-        cityHint: String,
-        onReady: (Plan) -> Unit,
-    ) {
-        viewModelScope.launch {
-            plannerBusy = true
-            hint("DeepSeek 正在解析攻略并匹配腾讯真实坐标…")
-            SupabaseStore.parseTravelGuide(rawText, cityHint)
-                .onSuccess { parsed ->
-                    val parsedStops =
-                        if (parsed.daysPlan.isNotEmpty()) flattenPlannerDays(parsed.daysPlan)
-                        else parsed.stops
-                    if (parsedStops.isEmpty()) {
-                        hint("未能从文本中识别出具体地点，请补充景点名称")
-                        plannerBusy = false
-                        return@onSuccess
-                    }
-                    val days = parsed.suggestedDays.coerceIn(1, 5)
-                    val cal = java.util.Calendar.getInstance()
-                    val fmt = java.text.SimpleDateFormat("MM.dd", java.util.Locale.CHINA)
-                    cal.add(java.util.Calendar.DATE, 1)
-                    val start = fmt.format(cal.time)
-                    cal.add(java.util.Calendar.DATE, days - 1)
-                    val planId = "plan_${System.currentTimeMillis()}"
-                    val created =
-                        Plan(
-                            title = parsed.suggestedTitle.ifBlank { "${parsed.detectedCity} · AI 解析攻略" },
-                            stops = emptyList(),
-                            dates = "$start — ${fmt.format(cal.time)}",
-                            days = days,
-                            id = planId,
-                            stopPlaces = parsedStops.map { it.name },
-                            stopDetails = parsedStops,
-                            coverKey = parsedStops.firstOrNull()?.coverKey ?: "art_xian",
-                        )
-                    plan = data.plans.size
-                    savePlanToCloud(created)
-                    val warnNote = parsed.aiWarnings.firstOrNull()?.let { " · 预警：$it" }.orEmpty()
-                    lastRepairBanner = "DeepSeek 已解析 ${parsedStops.size} 站（${parsed.elapsedMs} ms）$warnNote"
-                    auditCurrentPlan(created, silent = false)
-                    onReady(created)
-                }
-                .onFailure { err ->
-                    hint(err.message ?: "DeepSeek 攻略解析失败")
-                }
-            plannerBusy = false
-        }
-    }
 
     fun distillMemoriesNow() {
         viewModelScope.launch {
@@ -442,14 +421,24 @@ class Studio(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun auditCurrentPlan(plan: Plan, silent: Boolean = true, onDone: ((PlannerAudit) -> Unit)? = null) {
-        if (plan.id.isBlank() || plan.resolvedStops().isEmpty()) return
-        viewModelScope.launch {
-            if (!silent) plannerBusy = true
+    private val auditsInFlight = mutableMapOf<String, kotlinx.coroutines.Job>()
+    fun auditCurrentPlan(
+        plan: Plan,
+        silent: Boolean = true,
+        mode: String = plan.settings?.mode ?: preferredTravelMode(),
+        onDone: ((PlannerAudit) -> Unit)? = null,
+    ) {
+        if (plan.id.isBlank()) return
+        auditsInFlight.remove(plan.id)?.cancel()
+        if (plan.itineraryStopRefs().isEmpty()) {
+            planAudits = planAudits - plan.id
+            return
+        }
+        val job = viewModelScope.launch {
             SupabaseStore.auditPlan(
                 daysPlan = plan.toPlannerDays(),
-                flags = data.flags,
-                travelMode = preferredTravelMode(),
+                flags = plan.settings?.flags ?: data.flags,
+                travelMode = mode,
             ).onSuccess { resp ->
                 val audit =
                     PlannerAudit(
@@ -466,91 +455,73 @@ class Studio(app: Application) : AndroidViewModel(app) {
             }.onFailure { err ->
                 if (!silent) hint(err.message ?: "行程体检失败")
             }
-            if (!silent) plannerBusy = false
         }
+        auditsInFlight[plan.id] = job
+        job.invokeOnCompletion { auditsInFlight.remove(plan.id, job) }
     }
 
-    fun generateSmartPlan(
-        title: String,
-        city: String,
-        days: Int,
-        dates: String,
-        candidateStops: List<PlanStop>,
-        autoFill: Boolean = true,
-        onReady: (Plan, PlannerGenerateResp?) -> Unit,
-    ) {
+    suspend fun confirmTrip(preview:TripPreview):Boolean {
+        val uid=authUserId
+        if(uid.isBlank()) return false
+        val created=preview.plan
+        val ok=SupabaseStore.upsertPlan(created.cloudRecord(uid))
+        if(!ok || authUserId!=uid) return false
+        val next=data.plans.filterNot { it.id==created.id } + created
+        planRevision++
+        save(data.copy(plans=next))
+        plan=next.lastIndex
+        preview.audit?.let {planAudits=planAudits+(created.id to it)}
+        return true
+    }
+
+    private var plannerRequestCount = 0
+
+    private fun beginPlannerRequest() {
+        plannerRequestCount++
+        plannerBusy = true
+    }
+
+    private fun endPlannerRequest() {
+        plannerRequestCount = (plannerRequestCount - 1).coerceAtLeast(0)
+        plannerBusy = plannerRequestCount > 0
+    }
+
+    fun smartReschedulePlan(plan: Plan, mode: String = plan.settings?.mode ?: preferredTravelMode(),
+                            onDone: (Plan, PlannerAudit?) -> Unit = { _, _ -> }) {
+        val originals = plan.itineraryStopRefs().map { it.identity.copy(dayIndex = it.day + 1) }
+        if (originals.isEmpty()) return
         viewModelScope.launch {
-            plannerBusy = true
-            val planId = "plan_${System.currentTimeMillis()}"
-            val resp =
+            beginPlannerRequest()
+            try {
                 SupabaseStore.generateSmartPlan(
-                    city = city,
-                    days = days,
-                    candidateStops = candidateStops,
-                    flags = data.flags,
-                    travelMode = preferredTravelMode(),
-                    autoFill = autoFill,
-                ).getOrNull()
-            val finalStops =
-                if (resp != null && resp.daysPlan.isNotEmpty()) flattenPlannerDays(resp.daysPlan)
-                else candidateStops
-            val finalDays = if (resp != null && resp.daysPlan.isNotEmpty()) resp.daysPlan.size else days
-            val created =
-                Plan(
-                    title = title,
-                    stops = emptyList(),
-                    dates = dates,
-                    days = finalDays,
-                    id = planId,
-                    stopPlaces = finalStops.map { it.name },
-                    stopDetails = finalStops,
-                    coverKey = finalStops.firstOrNull()?.coverKey ?: "art_xian",
-                )
-            if (resp?.audit != null) {
-                planAudits = planAudits + (planId to resp.audit)
-            }
-            plan = data.plans.size
-            savePlanToCloud(created)
-            plannerBusy = false
-            if (resp != null) {
-                hint("智能排程完成（${resp.elapsedMs} ms · ${resp.score} 分）")
-            }
-            onReady(created, resp)
-        }
-    }
-
-    fun smartReschedulePlan(plan: Plan, onDone: (Plan, PlannerAudit?) -> Unit = { _, _ -> }) {
-        val stops = plan.resolvedStops()
-        if (stops.isEmpty()) return
-        viewModelScope.launch {
-            plannerBusy = true
-            val city = stops.first().city.ifBlank { "西安" }
-            SupabaseStore.generateSmartPlan(
-                city = city,
-                days = plan.days.coerceAtLeast(1),
-                candidateStops = stops,
-                flags = data.flags,
-                travelMode = preferredTravelMode(),
-                autoFill = false,
-            ).onSuccess { resp ->
-                val rescheduled = flattenPlannerDays(resp.daysPlan)
-                val updated =
-                    plan.copy(
-                        days = resp.daysPlan.size.coerceAtLeast(1),
-                        stopPlaces = rescheduled.map { it.name },
-                        stopDetails = rescheduled,
-                    )
-                savePlanToCloud(updated)
-                if (resp.audit != null) {
-                    planAudits = planAudits + (updated.id to resp.audit)
+                    city = originals.first().city.ifBlank { "西安" }, days = plan.days.coerceAtLeast(1),
+                    candidateStops = originals, flags = plan.settings?.flags ?: data.flags,
+                    travelMode = mode, autoFill = false, startWeekday = plan.settings?.weekday ?: legacyWeekday(plan.dates),
+                    ensureMeals = true,
+                ).onSuccess { resp ->
+                    if (data.plans.firstOrNull { it.id == plan.id } != plan) {
+                        hint("行程已经变化，请重新发起智能重排")
+                        return@onSuccess
+                    }
+                    val rescheduled = mergePlannerSchedule(flattenPlannerDays(resp.daysPlan), originals, requireAllOriginals = true)
+                    val before = planAudits[plan.id]
+                    val after = resp.audit
+                    if (after == null || after.hardCount > 0 || (before != null && after.score <= before.score) ||
+                        rescheduled == null || resp.daysPlan.map { it.day }.sorted() != (1..plan.days.coerceAtLeast(1)).toList()) {
+                        hint("没有找到更合适的安排，已保留原行程")
+                        return@onSuccess
+                    }
+                    val updated = plan.withItineraryRecords(rescheduled + plan.itineraryPoolStops().map { it.copy(dayIndex = -1) })
+                    savePlanToCloud(updated)
+                    planAudits = planAudits + (updated.id to after)
+                    bannerPlanId = updated.id
+                    lastRepairBanner = "智能重排完成（${resp.elapsedMs} ms · 体检 ${resp.score} 分）"
+                    hint(lastRepairBanner)
+                    onDone(updated, after)
+                }.onFailure { err ->
+                    hint(err.message ?: "智能重排失败")
                 }
-                lastRepairBanner = "智能重排完成（${resp.elapsedMs} ms · 体检 ${resp.score} 分）"
-                hint(lastRepairBanner)
-                onDone(updated, resp.audit)
-            }.onFailure { err ->
-                hint(err.message ?: "智能重排失败")
-            }
-            plannerBusy = false
+            } finally { endPlannerRequest() }
         }
     }
 
@@ -558,44 +529,46 @@ class Studio(app: Application) : AndroidViewModel(app) {
         plan: Plan,
         targetDay: Int,
         scenario: String,
+        mode: String = plan.settings?.mode ?: preferredTravelMode(),
         targetStopName: String? = null,
         newStop: PlanStop? = null,
         delayMinutes: Int = 90,
         onResult: (Result<PlannerRepairResp>) -> Unit,
-    ) {
-        viewModelScope.launch {
-            plannerBusy = true
-            val res =
-                SupabaseStore.repairPlanDay(
-                    daysPlan = plan.toPlannerDays(),
-                    targetDay = targetDay,
-                    scenario = scenario,
-                    targetStopName = targetStopName,
-                    newStop = newStop,
-                    delayMinutes = delayMinutes,
-                    flags = data.flags,
-                    travelMode = preferredTravelMode(),
-                )
-            plannerBusy = false
-            onResult(res)
-        }
+    ) = viewModelScope.launch {
+        beginPlannerRequest()
+        try {
+            val res = SupabaseStore.repairPlanDay(
+                daysPlan = plan.toPlannerDays(), targetDay = targetDay, scenario = scenario,
+                targetStopName = targetStopName, newStop = newStop, delayMinutes = delayMinutes,
+                flags = plan.settings?.flags ?: data.flags, travelMode = mode,
+            )
+            if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) onResult(res)
+        } finally { endPlannerRequest() }
     }
 
-    fun applyRepairResult(plan: Plan, resp: PlannerRepairResp) {
-        val repairedStops = flattenPlannerDays(resp.daysPlan)
-        val updated =
-            plan.copy(
-                days = resp.daysPlan.size.coerceAtLeast(1),
-                stopPlaces = repairedStops.map { it.name },
-                stopDetails = repairedStops,
-            )
-        savePlanToCloud(updated)
-        if (resp.audit != null) {
-            planAudits = planAudits + (updated.id to resp.audit)
+    fun applyRepairResult(plan: Plan, resp: PlannerRepairResp, targetDay: Int, addedStop: PlanStop? = null): Boolean {
+        if (data.plans.firstOrNull { it.id == plan.id } != plan) {
+            hint("行程已变化，请重新计算调整方案")
+            return false
         }
+        val audit = resp.audit
+        if (audit == null || audit.hardCount > 0 || audit.score < (planAudits[plan.id]?.score ?: 0)) {
+            hint("调整会引入冲突或降低评分，已保留原行程")
+            return false
+        }
+        // A local repair can never overwrite other days, their notes, bookings or costs.
+        val updated = plan.mergeLocalRepair(targetDay, resp.daysPlan, addedStop)
+        if (updated == null) {
+            hint("调整结果与目标天数不符，已保留原行程")
+            return false
+        }
+        savePlanToCloud(updated)
+        planAudits = planAudits + (updated.id to audit)
         val summary = resp.diff?.summary ?: "局部修复已应用"
+        bannerPlanId = updated.id
         lastRepairBanner = "⚡ ${resp.elapsedMs} ms · $summary"
         hint("已应用局部修复（耗时 ${resp.elapsedMs} ms）")
+        return true
     }
 
     fun updateUserLocation(lat: Double, lng: Double, onCityDetected: ((String) -> Unit)? = null) {
@@ -624,17 +597,22 @@ class Studio(app: Application) : AndroidViewModel(app) {
     fun loadDayRoute(stops: List<PlanStop>, mode: String) {
         if (stops.size < 2) return
         val key = routeKey(stops, mode)
-        if (routeCache.containsKey(key) || routeLoadingKey == key) return
+        if (routeCache.containsKey(key) || isRouteLoading(key)) return
+        val generation = routeGeneration
+        routeLoadingKeys = routeLoadingKeys + key
         viewModelScope.launch {
-            routeLoadingKey = key
-            SupabaseStore.computeBatchRoute(stops, mode)
-                .onSuccess { res -> routeCache = routeCache + (key to res) }
-            if (routeLoadingKey == key) routeLoadingKey = ""
+            try {
+                SupabaseStore.computeBatchRoute(stops, mode).onSuccess { res ->
+                    if (routeGeneration == generation) routeCache = routeCache + (key to res)
+                }
+            } finally {
+                if (routeGeneration == generation) routeLoadingKeys = routeLoadingKeys - key
+            }
         }
     }
 
     fun routeKey(stops: List<PlanStop>, mode: String): String =
-        mode + "|" + stops.joinToString(";") { "%.4f,%.4f".format(java.util.Locale.US, it.lat, it.lng) }
+        mode + "|" + stops.joinToString(";") { "%.4f,%.4f:%s".format(java.util.Locale.US, it.lat, it.lng, it.legMode) }
 
     fun distanceLabel(lat: Double, lng: Double, city: String): String {
         val refLat = userLat ?: cityCenter(city).first
@@ -742,15 +720,21 @@ class Studio(app: Application) : AndroidViewModel(app) {
         cloudStatus = "已退出登录"
         cloudPosts = emptyList()
         cloudVisitCards = emptyList()
+        incomingVisits = emptyList()
+        incomingVisitError = ""
         cloudConversations = emptyList()
         cloudMessages = emptyMap()
         cloudMemories = emptyList()
         allFollows = emptyList()
         groupMembersByConv = emptyMap()
         postComments = emptyMap()
+        auditsInFlight.values.toList().forEach { it.cancel() }
         planAudits = emptyMap()
         routeCache = emptyMap()
-        routeLoadingKey = ""
+        routeLoadingKeys = emptySet()
+        routeGeneration++
+        planRevision++
+        pendingPlanMutations.clear()
         aiStreamingConvId = ""
         aiStreamingText = ""
         lastRepairBanner = ""
@@ -796,10 +780,14 @@ class Studio(app: Application) : AndroidViewModel(app) {
 
     fun refreshFromCloud(silent: Boolean = false) {
         if (!SupabaseStore.isConfigured || !SupabaseStore.isAuthenticated || cloudSyncing) return
+        val snapshotUserId = SupabaseStore.currentUserId
+        val snapshotRevision = planRevision
+        val pendingAtStart = pendingPlanMutations.keys.toSet()
         viewModelScope.launch {
             cloudSyncing = true
             val res = SupabaseStore.fetchSnapshot()
             res.onSuccess { snap ->
+                if (SupabaseStore.currentUserId != snapshotUserId) return@onSuccess
                 cloudConnected = true
                 cloudStatus =
                     "已登录 @${authUsername.ifBlank { snap.me?.username ?: "user" }} · ${snap.users.size} 位旅友 · ${snap.posts.size} 篇日记 · ${snap.messages.size} 条消息"
@@ -832,6 +820,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
                     }
                 cloudPosts = mappedPosts.filter { it.public }
                 cloudVisitCards = snap.visitCards
+                refreshIncomingVisits()
                 cloudConversations = snap.conversations
                 cloudMessages = snap.messages.groupBy { it.conversationId }
                 allFollows = snap.follows
@@ -854,13 +843,14 @@ class Studio(app: Application) : AndroidViewModel(app) {
                             }
                         Plan(
                             title = sp.title,
-                            stops = if (stopIndices.isNotEmpty()) stopIndices else listOf(0),
+                            stops = stopIndices,
                             dates = sp.dates,
                             status = sp.status,
                             days = sp.days,
                             id = sp.id,
                             stopPlaces = sp.stopPlaces,
-                            stopDetails = sp.stopsDetail,
+                            stopDetails = sp.stopsDetail.map {it.copy(tripSettings=null)},
+                            settings = sp.stopsDetail.firstOrNull()?.tripSettings,
                             coverKey = sp.coverKey,
                         )
                     }
@@ -877,6 +867,9 @@ class Studio(app: Application) : AndroidViewModel(app) {
                     }
 
                 val cur = data
+                val protectedIds = pendingAtStart + pendingPlanMutations.keys
+                val syncedPlans = if (planRevision != snapshotRevision) cur.plans else
+                    cloudPlans.filterNot { it.id in protectedIds } + cur.plans.filter { it.id in protectedIds }
                 save(
                     cur.copy(
                         user = snap.me?.nickname?.takeIf { it.isNotBlank() } ?: cur.user,
@@ -889,7 +882,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
                         notes = myCloudNotes,
                         likes = cloudLikes,
                         saved = cloudSaved,
-                        plans = if (cloudPlans.isNotEmpty()) cloudPlans else cur.plans,
+                        plans = syncedPlans,
                         memos = cloudMemos,
                     )
                 )
@@ -956,60 +949,30 @@ class Studio(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openVisitTrialChat(card: SupaVisitCard) {
-        val uid = SupabaseStore.currentUserId.ifBlank { return }
-        val suf = uid.take(8)
-        val convId = "conv_trial_${suf}_${card.targetUserId.removePrefix("usr_")}"
-        val existing =
-            cloudConversations.firstOrNull {
-                it.kind == "pet_trial" && it.peerUserId == card.targetUserId
-            }
-        val targetConvId = existing?.id ?: convId
-        val conv =
-            existing
-                ?: SupaConversation(
-                    id = targetConvId,
-                    kind = "pet_trial",
-                    ownerUserId = uid,
-                    peerUserId = card.targetUserId,
-                    title = card.targetPetName,
-                    subtitle = "AI 试聊 · ${card.targetNickname}的宠物",
-                    avatarKey = "visitor_${card.avatarSlot}",
-                    avatarSlot = card.avatarSlot,
-                    topic = card.topic,
-                    unreadCount = 0,
-                    lastMessagePreview = card.targetReply,
-                )
-        cloudVisitCards =
-            cloudVisitCards.map { if (it.id == card.id) it.copy(status = "tried") else it }
-        if (existing == null) {
-            cloudConversations = listOf(conv) + cloudConversations
-        }
-        val seedMsg =
-            if (cloudMessages[targetConvId].isNullOrEmpty()) {
-                SupaMessage(
-                    id = "msg_seed_${System.currentTimeMillis()}",
-                    conversationId = targetConvId,
-                    senderId = card.targetUserId,
-                    senderName = card.targetPetName,
-                    isMine = false,
-                    content = "你好呀！我是${card.targetNickname}的宠物${card.targetPetName}～刚才和${data.pet}聊到「${card.topic}」：${card.targetReply}",
-                    placeRef = card.spotPlace.takeIf { it.isNotBlank() },
-                )
-            } else null
-        if (seedMsg != null) {
-            cloudMessages = cloudMessages + (targetConvId to listOf(seedMsg))
-        }
-        activeConvId = targetConvId
-        open("对话")
+    fun refreshIncomingVisits() {
+        val uid = SupabaseStore.currentUserId
+        if (uid.isBlank()) return
         viewModelScope.launch {
-            SupabaseStore.updateVisitCardStatus(card.id, "tried")
-            if (existing == null) {
-                SupabaseStore.upsertConversation(conv)
-            }
-            if (seedMsg != null) {
-                SupabaseStore.insertMessage(seedMsg)
-            }
+            SupabaseStore.fetchIncomingVisits()
+                .onSuccess { if (SupabaseStore.currentUserId == uid) { incomingVisits = it; incomingVisitError = "" } }
+                .onFailure { if (SupabaseStore.currentUserId == uid) incomingVisitError = it.message ?: "读取来访记录失败" }
+        }
+    }
+
+    fun openVisitTrialChat(card: SupaVisitCard) {
+        if (socialOpening) return
+        viewModelScope.launch {
+            socialOpening = true
+            try {
+                SupabaseStore.startVisitTrial(card.id)
+                    .onSuccess { conv ->
+                        cloudVisitCards = cloudVisitCards.map { if (it.id == card.id) it.copy(status = "tried") else it }
+                        cloudConversations = listOf(conv) + cloudConversations.filterNot { it.id == conv.id }
+                        sheet = ""
+                        openCloudChat(conv.id)
+                    }
+                    .onFailure { hint(it.message ?: "试聊创建失败") }
+            } finally { socialOpening = false }
         }
     }
 
@@ -1020,48 +983,19 @@ class Studio(app: Application) : AndroidViewModel(app) {
     }
 
     fun unlockRealChat(trialConv: SupaConversation) {
-        val uid = SupabaseStore.currentUserId.ifBlank { return }
-        val peerId = trialConv.peerUserId ?: return
-        val existing = cloudConversations.firstOrNull { it.kind == "direct" && it.peerUserId == peerId }
-        if (existing != null) {
-            back()
-            openCloudChat(existing.id)
-            return
-        }
-        val peerUser = cloudUsers.firstOrNull { it.id == peerId }
-        val dmId = "conv_dm_${uid.take(8)}_${peerId.removePrefix("usr_")}"
-        val peerName = peerUser?.nickname ?: trialConv.subtitle.substringAfter("· ").removeSuffix("的宠物")
-        val conv =
-            SupaConversation(
-                id = dmId,
-                kind = "direct",
-                ownerUserId = uid,
-                peerUserId = peerId,
-                title = peerName,
-                subtitle = "真人好友 · ${peerUser?.homeCity ?: "西安"}",
-                avatarKey = peerUser?.avatarKey ?: trialConv.avatarKey,
-                avatarSlot = trialConv.avatarSlot,
-                topic = trialConv.topic,
-                unreadCount = 0,
-                lastMessagePreview = "双方宠物牵线成功，已解锁真人聊天！",
-            )
-        val greeting =
-            SupaMessage(
-                id = "msg_dm_${System.currentTimeMillis()}",
-                conversationId = dmId,
-                senderId = peerId,
-                senderName = peerName,
-                isMine = false,
-                content = "哈喽！听说我们家宠物聊得超投缘，我也一直想去逛「${trialConv.topic}」，周末方便的话可以交流一下路线～",
-            )
-        cloudConversations = listOf(conv) + cloudConversations
-        cloudMessages = cloudMessages + (dmId to listOf(greeting))
-        hint("已解锁与 $peerName 的真人聊天")
-        back()
-        openCloudChat(dmId)
+        if (socialOpening) return
         viewModelScope.launch {
-            SupabaseStore.upsertConversation(conv)
-            SupabaseStore.insertMessage(greeting)
+            socialOpening = true
+            try {
+                SupabaseStore.unlockTrial(trialConv.id)
+                    .onSuccess { conv ->
+                        cloudConversations = listOf(conv) + cloudConversations.filterNot { it.id == conv.id }
+                        back()
+                        openCloudChat(conv.id)
+                        hint("双宠破冰简报已准备好")
+                    }
+                    .onFailure { hint(it.message ?: "真人聊天解锁失败") }
+            } finally { socialOpening = false }
         }
     }
 
@@ -1111,6 +1045,11 @@ class Studio(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 .onFailure {
+                    if (conv.kind == "pet_trial") {
+                        cloudMessages = cloudMessages + (conv.id to cloudMessages[conv.id].orEmpty().filterNot { it.id == msgId })
+                        hint(it.message ?: "试聊发送失败")
+                        return@launch
+                    }
                     // Fallback direct insert so user message is never lost
                     val ok = SupabaseStore.insertMessage(finalMsg)
                     if (!ok) hint("发送失败，请检查网络连接")
@@ -1120,7 +1059,11 @@ class Studio(app: Application) : AndroidViewModel(app) {
             if (conv.kind == "companion" || conv.kind == "pet_trial") {
                 aiStreamingConvId = conv.id
                 aiStreamingText = ""
-                SupabaseStore.streamAiChat(conv.id, text) { delta ->
+                val activePlanId =
+                    data.plans.getOrNull(plan)?.id
+                        ?: data.plans.lastOrNull { it.status != "已完成" }?.id
+                        ?: data.plans.firstOrNull()?.id.orEmpty()
+                SupabaseStore.streamAiChat(conv.id, text, activePlanId) { delta ->
                     viewModelScope.launch {
                         if (aiStreamingConvId == conv.id) {
                             aiStreamingText += delta
@@ -1428,41 +1371,70 @@ class Studio(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { SupabaseStore.updatePostPublic(e.id, nextPublic) }
     }
 
+    fun deleteNote(e: Entry) {
+        save(data.copy(notes = data.notes.filterNot { it.id == e.id }))
+        cloudPosts = cloudPosts.filterNot { it.id == e.id }
+        viewModelScope.launch {
+            SupabaseStore.deletePost(e.id)
+            hint("笔记已删除")
+        }
+    }
+
     fun savePlanToCloud(p: Plan) {
         val uid = SupabaseStore.currentUserId
         val planId = p.id.ifBlank { "plan_${System.currentTimeMillis()}" }
+        val allDetails = p.allStopsIncludingPool()
         val resolved = p.resolvedStops()
-        val stopNames = resolved.map { it.name }.ifEmpty { p.stopPlaces }
-        val city = resolved.firstOrNull()?.city ?: places.getOrNull(p.stops.firstOrNull() ?: 0)?.city ?: "西安"
+        val stopNames = if (p.stopDetails.isNotEmpty()) resolved.map { it.name } else resolved.map { it.name }.ifEmpty { p.stopPlaces }
         val cover = p.coverKey.ifBlank { resolved.firstOrNull()?.coverKey ?: "xian_sunset" }
         val enriched =
             p.copy(
                 id = planId,
                 stopPlaces = stopNames,
-                stopDetails = resolved,
+                stopDetails = allDetails,
                 coverKey = cover,
             )
         val idx = data.plans.indexOfFirst { it.id == planId }
         val nextPlans =
             if (idx >= 0) data.plans.toMutableList().apply { set(idx, enriched) }
             else data.plans + enriched
+        planRevision++
+        val version = planRevision
+        if (uid.isNotBlank()) pendingPlanMutations[planId] = version
         save(data.copy(plans = nextPlans))
         if (uid.isBlank()) return
         viewModelScope.launch {
-            SupabaseStore.upsertPlan(
-                SupaPlan(
-                    id = planId,
-                    ownerUserId = uid,
-                    title = enriched.title,
-                    city = city,
-                    dates = enriched.dates,
-                    status = enriched.status,
-                    days = enriched.days,
-                    stopPlaces = stopNames,
-                    stopsDetail = resolved,
-                    coverKey = cover,
-                )
-            )
+            planWriteMutex.withLock {
+                if (SupabaseStore.currentUserId != uid || pendingPlanMutations[planId] != version) return@withLock
+                if (runCatching { SupabaseStore.upsertPlan(enriched.cloudRecord(uid)) }.getOrDefault(false)) {
+                    if (pendingPlanMutations[planId] == version) pendingPlanMutations.remove(planId)
+                } else hint("行程已更新到本机，云端同步失败")
+            }
+        }
+    }
+
+    fun deletePlan(p: Plan) {
+        val uid = SupabaseStore.currentUserId
+        val nextPlans = data.plans.filterNot { it.id == p.id }
+        planRevision++
+        val version = planRevision
+        if (uid.isNotBlank() && p.id.isNotBlank()) pendingPlanMutations[p.id] = version
+        save(data.copy(plans = nextPlans))
+        planAudits = planAudits - p.id
+        if (bannerPlanId == p.id) {
+            bannerPlanId = ""
+            lastRepairBanner = ""
+        }
+        if (plan >= nextPlans.size) plan = (nextPlans.size - 1).coerceAtLeast(0)
+        viewModelScope.launch {
+            planWriteMutex.withLock {
+                if (uid.isNotBlank() && SupabaseStore.currentUserId == uid && p.id.isNotBlank() && pendingPlanMutations[p.id] == version) {
+                    if (runCatching { SupabaseStore.deletePlan(p.id) }.getOrDefault(false)) {
+                        if (pendingPlanMutations[p.id] == version) pendingPlanMutations.remove(p.id)
+                    } else hint("行程已在本机删除，云端同步失败")
+                }
+            }
+            hint("已删除计划「${p.title}」")
         }
     }
 
@@ -1485,10 +1457,25 @@ class Studio(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val preferencesSync = Mutex()
+
+    private fun syncPreferences() {
+        val uid = SupabaseStore.currentUserId
+        if (uid.isBlank()) return
+        viewModelScope.launch {
+            preferencesSync.withLock {
+                if (SupabaseStore.currentUserId != uid) return@withLock
+                if (!runCatching { SupabaseStore.upsertPreferences(data.prefs, data.flags) }.getOrDefault(false)) {
+                    hint("偏好和权限尚未同步，请检查网络后重新设置")
+                }
+            }
+        }
+    }
+
     fun updatePref(key: String, value: Float) {
         val nextPrefs = data.prefs + (key to value)
         save(data.copy(prefs = nextPrefs))
-        viewModelScope.launch { SupabaseStore.upsertPreferences(nextPrefs, data.flags) }
+        syncPreferences()
     }
 
     fun flag(name: String, default: Boolean = false) = data.flags[name] ?: default
@@ -1496,7 +1483,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
     fun toggle(name: String, value: Boolean) {
         val nextFlags = data.flags + (name to value)
         save(data.copy(flags = nextFlags))
-        viewModelScope.launch { SupabaseStore.upsertPreferences(data.prefs, nextFlags) }
+        syncPreferences()
     }
 
     fun addMemory(content: String, source: String = "manual") {
@@ -1602,7 +1589,13 @@ class Studio(app: Application) : AndroidViewModel(app) {
 
     fun back() {
         if (sheet.isNotEmpty()) sheet = ""
-        else if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+        else if (stack.isNotEmpty()) {
+            if (stack.removeAt(stack.lastIndex) == "创建计划") {
+                draftStop = null
+                draftEntry = null
+                draftCity = ""
+            }
+        }
     }
 
     fun read(item: Entry) {
@@ -1620,29 +1613,39 @@ class Studio(app: Application) : AndroidViewModel(app) {
         if (target != null) openCloudChat(target.id)
     }
 
-    fun visit(intent: String) {
+    fun visit(intent: String, planId: String? = null) {
         sheet = ""
         if (progress.isNotEmpty()) return
         viewModelScope.launch {
-            progress = "正在读取你的偏好记忆与雷区…"
-            delay(350)
-            progress = "DeepSeek 正在帮「${data.pet}」寻找同频旅友聊「$intent」…"
-            SupabaseStore.generateVisitCard(intent)
-                .onSuccess { resp ->
-                    val card = resp.card
-                    if (card != null) {
-                        cloudVisitCards = listOf(card) + cloudVisitCards.filterNot { it.id == card.id }
-                        stage = "回来啦！${data.pet} 和「${card.targetPetName}」超投缘（${card.matchBadge}）"
-                        hint("串门完成（DeepSeek · ${resp.elapsedMs} ms）")
-                    } else {
-                        stage = "串门回来啦，刷新看看新卡片吧！"
+            progress = "正在读取偏好记忆、雷区与同行旅友…"
+            val ticker = launch {
+                delay(1200)
+                progress = "第 1 轮：${data.pet} 正在核对旅行节奏与任务…"
+                delay(2400)
+                progress = "第 2 轮：正在交流公开私藏地点与兴趣…"
+                delay(2400)
+                progress = "第 3 轮：正在确认避坑边界并生成串门战报…"
+            }
+            try {
+                SupabaseStore.generateVisitCard(intent, planId)
+                    .onSuccess { resp ->
+                        val card = resp.card
+                        if (card != null) {
+                            cloudVisitCards = listOf(card) + cloudVisitCards.filterNot { it.id == card.id }
+                            stage = "回来啦！${data.pet} 和「${card.targetPetName}」完成了 3 轮试探（${card.matchBadge}）"
+                            hint("串门完成（DeepSeek · ${resp.elapsedMs} ms）")
+                        } else {
+                            stage = "串门回来啦，刷新看看新卡片吧！"
+                        }
                     }
-                }
-                .onFailure { err ->
-                    hint(err.message ?: "串门失败，请稍后重试")
-                    stage = "刚刚网络打了个盹，点我再出去串门吧！"
-                }
-            progress = ""
+                    .onFailure { err ->
+                        hint(err.message ?: "串门失败，请稍后重试")
+                        stage = err.message?.takeIf { it.isNotBlank() } ?: "刚刚网络打了个盹，点我再出去串门吧！"
+                    }
+            } finally {
+                ticker.cancel()
+                progress = ""
+            }
         }
     }
 }

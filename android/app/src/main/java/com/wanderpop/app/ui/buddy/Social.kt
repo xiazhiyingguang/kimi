@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.wanderpop.app.R
 
@@ -88,9 +90,10 @@ fun UserAvatar(user: SupaUser, size: Int = 44) {
 fun Visits(s: Studio) {
     var filter by remember { mutableIntStateOf(0) }
     val cards =
-        s.cloudVisitCards.filter {
+        if (filter == 2) s.incomingVisits else s.cloudVisitCards.filter {
             it.status != "skipped" && (it.status == "tried") == (filter == 1)
         }
+    LaunchedEffect(filter) { if (filter == 2) s.refreshIncomingVisits() }
     LaunchedEffect(s.progress) { if (s.progress != "") filter = 0 }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val headingSize = if (maxWidth < 360.dp) 15 else 17
@@ -140,14 +143,14 @@ fun Visits(s: Studio) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Label(
-                        "带回来的串门卡片",
+                        if (filter == 2) "来访战报" else "串门卡片",
                         headingSize,
                         bold = true,
                         modifier = Modifier.weight(1f),
                         lines = 1,
                     )
                     Row(Modifier.background(Fog, CircleShape).padding(3.dp)) {
-                        listOf("待查看", "已聊过").forEachIndexed { i, t ->
+                        listOf("待查看", "已聊过", "来访").forEachIndexed { i, t ->
                             Label(
                                 t,
                                 12,
@@ -163,65 +166,144 @@ fun Visits(s: Studio) {
                 }
                 if (cards.isEmpty())
                     Label(
-                        if (s.cloudSyncing) "正在从 Supabase 拉取串门卡片…" else "还没有卡片，去串个门吧",
+                        if (filter == 2) s.incomingVisitError.ifBlank { "还没有来访记录" } else if (s.cloudSyncing) "正在同步串门卡片…" else "还没有卡片，去串个门吧",
                         color = Gray,
                         modifier = Modifier.padding(16.dp),
                     )
             }
-            items(cards, key = { it.id }) { card -> VisitCard(s, card) }
+            items(cards, key = { it.id }) { card -> VisitCard(s, card, incoming = filter == 2) }
         }
     }
 }
 
 @Composable
-fun VisitCard(s: Studio, card: SupaVisitCard) {
+private fun PetBadge(name: String, id: String, size: Int) {
+    val hue = ((id.ifBlank { name }.hashCode() and Int.MAX_VALUE) % 360).toFloat()
+    Box(Modifier.size(size.dp).background(Color.hsl(hue, .45f, .86f), CircleShape), contentAlignment = Alignment.Center) {
+        Label(name.take(2).ifBlank { "旅宠" }, 14, Ink, true)
+    }
+}
+
+@Composable
+fun VisitCard(s: Studio, card: SupaVisitCard, incoming: Boolean = false) {
     val slot = card.avatarSlot.coerceIn(0, 3)
+    var expanded by remember(card.id) { mutableStateOf(false) }
+    val peerId = if (incoming) card.ownerUserId else card.targetUserId
+    val peerName = if (incoming) card.visitorNickname else card.targetNickname
+    val peerPet = if (incoming) card.visitorPetName else card.targetPetName
+    val peer = s.cloudUsers.firstOrNull { it.id == peerId }
+    val visitorPet = if (incoming) card.visitorPetName else s.data.pet
+    val hostPet = if (incoming) s.data.pet else card.targetPetName
     Column(
-        Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+        Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
             .fillMaxWidth()
-            .background(Color.White, Round)
-            .padding(12.dp),
+            .shadow(7.dp, Round, spotColor = Leaf.copy(.19f), ambientColor = Gray.copy(.16f))
+            .clip(Round)
+            .background(Color.White)
+            .border(1.dp, Color(0xffe1e5da), Round)
+            .padding(bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Face(size = 44)
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Label(
-                    card.matchBadge,
-                    15,
-                    if (card.matchScore >= 88) Leaf else Ink,
-                    true,
+        Row(
+            Modifier.fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(if (card.matchScore >= 88) Mint else tones[slot], Color.White)
+                    )
                 )
-                Label("${card.targetPetName}（${card.targetNickname}）· ${card.distanceLabel}", 12, Gray, lines = 1)
+                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Face(size = 46)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Label(if (card.matchDimensions.isEmpty()) "历史串门记录" else card.matchBadge, 15, if (card.matchScore >= 65) Leaf else Ink, true)
+                val subtitleSuffix =
+                    if (card.matchDimensions.isNotEmpty() && card.distanceLabel.isNotBlank()) " · ${card.distanceLabel}"
+                    else ""
+                Label(
+                    "${peerPet}（${peerName}）$subtitleSuffix",
+                    12,
+                    Gray,
+                    lines = 1,
+                )
             }
-            Box(Modifier.clickable { s.openPeerProfile(card.targetUserId) }) {
-                Face(slot, 44)
+            Box(Modifier.clickable { s.openPeerProfile(peerId) }) {
+                val avatar = peer?.avatarUrl.orEmpty().ifBlank { if (incoming) "" else card.targetAvatarUrl }
+                if (avatar.isNotBlank()) MyAvatar(44, avatar)
+                else PetBadge(peerPet, peerId, 44)
             }
         }
         Row(
-            Modifier.horizontalScroll(rememberScrollState()),
+            Modifier.padding(horizontal = 14.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            card.tags.forEach { Tag(it, tones[slot % tones.size], Ink) }
+            if (card.matchDimensions.isNotEmpty()) card.tags.forEach { Tag(it, Fog, Leaf) }
+        }
+        if (card.matchDimensions.isNotEmpty()) {
+            Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                card.matchDimensions.forEach { dimension ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Label(dimension.label, 12, Gray, modifier = Modifier.width(65.dp))
+                        LinearProgressIndicator(progress = { (dimension.points.toFloat() / dimension.max.coerceAtLeast(1)).coerceIn(0f, 1f) }, modifier = Modifier.weight(1f).height(5.dp), color = Leaf, trackColor = Fog)
+                        Label("${dimension.points}/${dimension.max}", 11, Gray, modifier = Modifier.padding(start = 8.dp))
+                    }
+                    Label(dimension.detail, 11, Gray)
+                }
+                Label(card.recommendation, 13, Leaf, true)
+                if (!incoming) {
+                    if (card.intent.isNotBlank()) Label("任务 · ${card.intent}", 12, Gray)
+                    card.boundPlanId?.let { id ->
+                        s.data.plans.firstOrNull { it.id == id }?.let { plan ->
+                            Label("绑定行程 · ${plan.title}", 12, Gray)
+                        }
+                    }
+                }
+            }
         }
         Column(
-            Modifier.fillMaxWidth().background(Milk, RoundedCornerShape(15.dp)).padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            Modifier.padding(horizontal = 14.dp).fillMaxWidth().background(Milk, RoundedCornerShape(15.dp)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Label("${s.data.pet}　${card.petOpening}", 13)
-            Label("${card.targetPetName}　${card.targetReply}", 13, color = Gray)
+            val first = card.dialogue.firstOrNull()
+            if (!expanded || card.dialogue.isEmpty()) {
+                Label("$visitorPet  ${first?.visitor ?: card.petOpening}", 13)
+                Label("$hostPet  ${first?.host ?: card.targetReply}", 13)
+            } else {
+                card.dialogue.forEachIndexed { index, round ->
+                    if (index > 0) HorizontalDivider(color = Fog)
+                    Label("第 ${index + 1} 轮 · ${round.round}", 12, Leaf, true)
+                    Label("$visitorPet  ${round.visitor}", 13)
+                    Label("$hostPet  ${round.host}", 13)
+                }
+            }
+            if (card.dialogue.isNotEmpty()) {
+                Action(
+                    if (expanded) "收起分身试探实录" else "展开分身试探实录 · ${card.dialogue.size} 轮",
+                    bg = Color.White,
+                ) { expanded = !expanded }
+            }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Photo(
                 drawableForKey(card.spotCoverKey),
-                Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)),
+                Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)),
             )
-            Label(card.topic, 14, bold = true, modifier = Modifier.padding(start = 10.dp), lines = 1)
+            Label(
+                card.topic,
+                14,
+                bold = true,
+                modifier = Modifier.padding(start = 10.dp),
+                lines = 1,
+            )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Fog)
+        if (!incoming) Row(
+            Modifier.padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Action("礼貌略过", bg = Fog) { s.skipVisitCard(card) }
-            Action("先和 TA 的宠物聊聊", Modifier.weight(1f)) { s.openVisitTrialChat(card) }
-        }
+            Action(if (s.socialOpening) "正在准备…" else "先和 TA 的宠物聊聊", Modifier.weight(1f)) { s.openVisitTrialChat(card) }
+        } else Label("分身已接待 · ${card.createdAt.take(10)}", 12, Gray, modifier = Modifier.padding(horizontal = 14.dp))
     }
 }
 
@@ -229,14 +311,10 @@ fun VisitCard(s: Studio, card: SupaVisitCard) {
 fun ConvAvatar(conv: SupaConversation, size: Int = 54) {
     when {
         conv.kind == "companion" -> Face(-1, size)
-        conv.kind == "pet_trial" -> Face(conv.avatarSlot.coerceIn(0, 3), size)
+        conv.kind == "pet_trial" -> PetBadge(conv.title, conv.peerUserId.orEmpty(), size)
         conv.avatarKey.startsWith("visitor_") ->
             Face(conv.avatarKey.removePrefix("visitor_").toIntOrNull()?.coerceIn(0, 3) ?: 0, size)
-        else ->
-            Photo(
-                drawableForKey(conv.avatarKey),
-                Modifier.size(size.dp).clip(CircleShape),
-            )
+        else -> Photo(drawableForKey(conv.avatarKey), Modifier.size(size.dp).clip(CircleShape))
     }
 }
 
@@ -246,9 +324,7 @@ fun Inbox(s: Studio) {
     var search by remember { mutableStateOf(false) }
     var q by remember { mutableStateOf("") }
     var showCreateGroup by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (s.cloudConversations.isEmpty()) s.refreshFromCloud(true)
-    }
+    LaunchedEffect(Unit) { if (s.cloudConversations.isEmpty()) s.refreshFromCloud(true) }
     val companion = s.cloudConversations.firstOrNull { it.kind == "companion" }
     val others =
         s.cloudConversations
@@ -289,7 +365,13 @@ fun Inbox(s: Studio) {
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 if (others.isEmpty() && s.cloudSyncing) {
-                    item { Label("正在从 Supabase 加载旅友会话…", color = Gray, modifier = Modifier.padding(12.dp)) }
+                    item {
+                        Label(
+                            "正在从 Supabase 加载旅友会话…",
+                            color = Gray,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
                 }
                 items(others, key = { it.id }) { conv -> ChatRow(s, conv) }
             }
@@ -355,7 +437,8 @@ private fun CreateGroupDialog(
                             Label("${u.homeCity} · 宠物 ${u.petName}", 11, Gray, lines = 1)
                         }
                         Icon(
-                            if (picked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            if (picked) Icons.Rounded.CheckCircle
+                            else Icons.Rounded.RadioButtonUnchecked,
                             null,
                             tint = if (picked) Leaf else Color.LightGray,
                         )
@@ -381,7 +464,10 @@ fun GroupManageMenu(s: Studio) {
     var inviteOpen by remember { mutableStateOf(false) }
 
     Label("群聊管理 · ${conv.title}", 20, bold = true)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Box(Modifier.weight(1f)) { Field("修改群名称", renameDraft) { renameDraft = it } }
         Action("保存", bg = Mint) {
             if (renameDraft.trim().length >= 2) {
@@ -427,9 +513,7 @@ fun GroupManageMenu(s: Studio) {
                         Label(u.nickname, 14, Ink, true)
                         Label(u.homeCity, 11, Gray)
                     }
-                    Action("邀请", bg = Lime) {
-                        s.inviteToGroup(conv.id, listOf(u.id))
-                    }
+                    Action("邀请", bg = Lime) { s.inviteToGroup(conv.id, listOf(u.id)) }
                 }
             }
         }
@@ -480,7 +564,8 @@ fun PeerProfile(s: Studio) {
                     .padding(vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                listOf("公开日记" to userPosts.size, "粉丝" to followers, "关注" to followings).forEach { (label, cnt) ->
+                listOf("公开日记" to userPosts.size, "粉丝" to followers, "关注" to followings).forEach {
+                    (label, cnt) ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Label(cnt.toString(), 19, Ink, true)
                         Label(label, 12, Gray)
@@ -495,9 +580,7 @@ fun PeerProfile(s: Studio) {
                 ) {
                     s.toggleFollow(user.id)
                 }
-                Action("发私信", Modifier.weight(1f), Ink) {
-                    s.startDirectChatWith(user.id)
-                }
+                Action("发私信", Modifier.weight(1f), Ink) { s.startDirectChatWith(user.id) }
             }
             Label("TA 的公开旅行日记（${userPosts.size}）", 16, Ink, true)
             if (userPosts.isEmpty()) {
@@ -518,9 +601,17 @@ fun PeerProfile(s: Studio) {
                             Modifier.size(72.dp).clip(RoundedCornerShape(14.dp)),
                             e.photos.firstOrNull(),
                         )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Label(e.title, 15, Ink, true, lines = 2)
-                            Label("📍 ${e.city} · ${e.place}   ♥ ${e.hearts()}", 12, Gray, lines = 1)
+                            Label(
+                                "📍 ${e.city} · ${e.place}   ♥ ${e.hearts()}",
+                                12,
+                                Gray,
+                                lines = 1,
+                            )
                         }
                     }
                 }
@@ -539,7 +630,8 @@ fun ChatRow(s: Studio, conv: SupaConversation) {
             lastMsg != null -> lastMsg.content
             else -> conv.lastMessagePreview.ifBlank { conv.topic }
         }
-    val timeText = formatIsoTime(lastMsg?.createdAt?.ifBlank { conv.lastMessageAt } ?: conv.lastMessageAt)
+    val timeText =
+        formatIsoTime(lastMsg?.createdAt?.ifBlank { conv.lastMessageAt } ?: conv.lastMessageAt)
     Row(
         Modifier.fillMaxWidth()
             .clip(Round)
@@ -564,7 +656,10 @@ fun ChatRow(s: Studio, conv: SupaConversation) {
             }
             Label(preview, 13, Gray, lines = 1)
         }
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Label(timeText, 11, Gray)
             if (conv.unreadCount > 0) Tag(conv.unreadCount.toString(), Red, Color.White)
         }
@@ -593,10 +688,9 @@ fun Conversation(s: Studio, voice: Voice) {
     val isStreamingHere = s.aiStreamingConvId == conv.id
     val streamingText = if (isStreamingHere) s.aiStreamingText else ""
 
-    // One-shot sync on room entry; live updates arrive immediately via SupabaseRealtimeClient WebSocket!
-    LaunchedEffect(conv.id) {
-        s.pollActiveConversation()
-    }
+    // One-shot sync on room entry; live updates arrive immediately via SupabaseRealtimeClient
+    // WebSocket!
+    LaunchedEffect(conv.id) { s.pollActiveConversation() }
     LaunchedEffect(messages.size, isStreamingHere, streamingText.length) {
         val total = messages.size + if (isStreamingHere) 1 else 0
         if (total > 0) scroll.animateScrollToItem(total - 1)
@@ -610,10 +704,10 @@ fun Conversation(s: Studio, voice: Voice) {
                     val peerId = conv.peerUserId
                     val alreadyFriend =
                         peerId != null &&
-                            s.cloudConversations.any { it.kind == "direct" && it.peerUserId == peerId }
-                    Action(if (alreadyFriend) "真人聊天" else "想认识本人") {
-                        s.unlockRealChat(conv)
-                    }
+                            s.cloudConversations.any {
+                                it.kind == "direct" && it.peerUserId == peerId
+                            }
+                    Action(if (s.socialOpening) "准备中…" else if (alreadyFriend) "真人聊天" else "想认识本人") { s.unlockRealChat(conv) }
                 }
                 else -> {
                     if (conv.kind == "direct" && !conv.peerUserId.isNullOrBlank()) {
@@ -628,8 +722,10 @@ fun Conversation(s: Studio, voice: Voice) {
                 when {
                     trial -> "AI 试聊（DeepSeek 驱动）· 只分享公开品味，对方本人不会收到消息"
                     collapsed -> "展开话题 ⌄"
-                    group -> "${conv.subtitle} · ${conv.topic} ${if (s.realtimeConnected) "· ● 实时" else ""}  ⌃"
-                    else -> "${conv.subtitle} · 聊聊${conv.topic} ${if (s.realtimeConnected) "· ● 实时" else ""}  ⌃"
+                    group ->
+                        "${conv.subtitle} · ${conv.topic} ${if (s.realtimeConnected) "· ● 实时" else ""}  ⌃"
+                    else ->
+                        "${conv.subtitle} · 聊聊${conv.topic} ${if (s.realtimeConnected) "· ● 实时" else ""}  ⌃"
                 },
                 12,
                 Ink,
@@ -645,8 +741,34 @@ fun Conversation(s: Studio, voice: Voice) {
                 11,
                 Leaf,
                 true,
-                Modifier.fillMaxWidth().background(Mint).padding(horizontal = 14.dp, vertical = 7.dp),
+                Modifier.fillMaxWidth()
+                    .background(Mint)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
             )
+        if (conv.kind == "direct") conv.icebreaker?.let { brief ->
+            var briefExpanded by remember(conv.id) { mutableStateOf(true) }
+            Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 14.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(Modifier.fillMaxWidth().clickable { briefExpanded = !briefExpanded }, verticalAlignment = Alignment.CenterVertically) {
+                    Label("双宠破冰简报", 15, Leaf, true, Modifier.weight(1f))
+                    Label(if (briefExpanded) "收起 ⌃" else "展开 ⌄", 12, Gray)
+                }
+                if (briefExpanded) {
+                    if (brief.commonPoints.isEmpty()) Label("暂未核实共同偏好，可以从旅行兴趣开始聊。", 12, Gray)
+                    brief.commonPoints.forEach { Label("• $it", 12, Ink) }
+                    if (brief.suggestedPlace.isNotBlank()) {
+                        Label("推荐交流地点 · ${brief.suggestedPlace}", 13, Leaf, true)
+                        brief.placeRef?.let { ref -> s.findEntry(ref)?.let { entry ->
+                            Action("加入我的行程", bg = Fog) { s.add(entry) }
+                        } }
+                    }
+                    brief.openers.forEach { opener ->
+                        TextButton(onClick = { s.sendCloudMessage(opener) }, contentPadding = PaddingValues(0.dp)) {
+                            Text(opener, color = Leaf, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             scroll,
@@ -661,7 +783,9 @@ fun Conversation(s: Studio, voice: Voice) {
                     if (!m.isMine) {
                         val senderUser = s.cloudUsers.firstOrNull { it.id == m.senderId }
                         Box(
-                            Modifier.clickable(enabled = !own && !trial && m.senderId != s.authUserId) {
+                            Modifier.clickable(
+                                enabled = !own && !trial && m.senderId != s.authUserId
+                            ) {
                                 s.openPeerProfile(m.senderId)
                             }
                         ) {
@@ -708,7 +832,11 @@ fun Conversation(s: Studio, voice: Voice) {
                                             .padding(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Photo(e.image, Modifier.fillMaxWidth().height(104.dp).clip(Round), e.photos.firstOrNull())
+                                        Photo(
+                                            e.image,
+                                            Modifier.fillMaxWidth().height(104.dp).clip(Round),
+                                            e.photos.firstOrNull(),
+                                        )
                                         Label("📍 ${e.place} · ${e.city}", 13, Ink, true, lines = 1)
                                         Action(
                                             if (e.id in d.saved) "已收藏地点" else "收藏地点",
@@ -716,19 +844,28 @@ fun Conversation(s: Studio, voice: Voice) {
                                         ) {
                                             s.toggleSave(e)
                                         }
+                                        Action("＋ 加入我的行程", bg = Color.White) { s.add(e) }
                                     }
                                 }
                             }
                             m.planRef?.let { planId ->
-                                val idx = d.plans.indexOfFirst { it.id == planId }.takeIf { it >= 0 } ?: 0
+                                val idx =
+                                    d.plans.indexOfFirst { it.id == planId }.takeIf { it >= 0 } ?: 0
                                 Action("查看共创行程", bg = Color.White) {
                                     s.plan = idx
                                     s.open("行程详情")
                                 }
                             }
-                            if (own && !m.isMine)
-                                Action(if ("体检" in m.content || "硬伤" in m.content || "调整" in m.content) "查看行程" else "确认或纠偏", bg = Mint) {
-                                    if ("体检" in m.content || "硬伤" in m.content || "调整" in m.content) {
+                            if (own && !m.isMine && m.planRef == null && m.placeRef == null && ("行程体检" in m.content || "行程硬伤" in m.content || "记忆洞察" in m.content || "新记忆" in m.content))
+                                Action(
+                                    if ("体检" in m.content || "硬伤" in m.content || "调整" in m.content)
+                                        "查看行程"
+                                    else "确认或纠偏",
+                                    bg = Mint,
+                                ) {
+                                    if (
+                                        "体检" in m.content || "硬伤" in m.content || "调整" in m.content
+                                    ) {
                                         s.plan = 0
                                         s.open("行程详情")
                                     } else s.open("记忆成长时间轴")
@@ -756,7 +893,8 @@ fun Conversation(s: Studio, voice: Voice) {
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Label(
-                                if (streamingText.isBlank()) "${conv.title} 正在思考…" else "$streamingText ▍",
+                                if (streamingText.isBlank()) "${conv.title} 正在思考…"
+                                else "$streamingText ▍",
                                 15,
                                 if (streamingText.isBlank()) Gray else Ink,
                             )
@@ -780,7 +918,7 @@ fun Conversation(s: Studio, voice: Voice) {
             ) {
                 shortcuts.forEach { text ->
                     Action(text, bg = Color.White) {
-                        if (text == "排个出行计划") s.sheet = "创建计划" else s.sendCloudMessage(text)
+                        if (text == "排个出行计划") s.open("创建计划") else s.sendCloudMessage(text)
                     }
                 }
             }

@@ -2,7 +2,6 @@ package com.wanderpop.app.ui.buddy
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -17,7 +16,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -29,6 +30,7 @@ import com.wanderpop.app.BuildConfig
 import com.wanderpop.app.R
 import com.wanderpop.app.core.location.LocationHelper
 import com.wanderpop.app.core.map.*
+import kotlinx.coroutines.launch
 
 @Composable
 fun Explore(s: Studio) {
@@ -39,190 +41,285 @@ fun Explore(s: Studio) {
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var order by rememberSaveable { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<Entry?>(null) }
-    var refresh by remember { mutableIntStateOf(0) }
     var showPoiPicker by remember { mutableStateOf(false) }
     var focusCoord by remember { mutableStateOf<LatLng?>(null) }
     var focusToken by remember { mutableIntStateOf(0) }
-    val tags = listOf("全部", "小众冷门", "室内避雨", "避坑日记", "夜游")
+    var locateToken by remember { mutableIntStateOf(0) }
+    val tags = remember { listOf("全部", "小众冷门", "室内避雨", "避坑日记", "夜游") }
     val feed = s.exploreEntries()
-    val matches =
-        feed.filter {
-            (query.isNotBlank() || it.city == city) &&
-                (filter == 0 || it.tag == tags[filter]) &&
-                (it.title + it.place + it.city + it.body + it.author).contains(query.trim())
-        }
     val items =
-        when (order) {
-            1 -> matches
-            2 -> matches.filter { it.tag == "避坑日记" }.sortedByDescending { it.hearts() }
-            else -> matches.sortedByDescending { it.hearts() }
+        remember(feed, city, query, filter, order) {
+            val q = query.trim()
+            val matches =
+                feed.filter {
+                    (q.isNotBlank() || it.city == city) &&
+                        (filter == 0 || it.tag == tags[filter]) &&
+                        (it.title + it.place + it.city + it.body + it.author + it.tag).contains(q)
+                }
+            when (order) {
+                1 -> matches
+                2 -> matches.filter { it.tag == "避坑日记" }.sortedByDescending { it.hearts() }
+                else -> matches.sortedByDescending { it.hearts() }
+            }
         }
     LaunchedEffect(items) { selected = null }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val height = maxHeight
-        val px = with(LocalDensity.current) { height.toPx() }
-        var level by rememberSaveable { mutableIntStateOf(1) }
-        var drag by remember { mutableFloatStateOf(0f) }
-        val ratio by animateFloatAsState(listOf(.16f, .48f, .87f)[level], label = "帖子高度")
-        val fraction = (ratio - drag / px).coerceIn(.16f, .87f)
-        Column(Modifier.height((height * (1f - fraction) + 22.dp).coerceAtLeast(195.dp))) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box {
-                    Label(
-                        "$city⌄",
-                        16,
-                        bold = true,
-                        modifier = Modifier.clickable { cities = true }.padding(6.dp),
-                    )
-                    DropdownMenu(cities, { cities = false }) {
-                        feed
-                            .map { it.city }
-                            .distinct()
-                            .forEach {
-                                DropdownMenuItem(
-                                    { Text(it) },
-                                    {
-                                        city = it
-                                        cities = false
-                                        filter = 0
-                                        query = ""
-                                        order = 0
-                                        refresh++
-                                    },
-                                )
-                            }
-                    }
-                }
-                Tool(Icons.Rounded.Search, "搜索") {
-                    search = !search
-                    query = ""
-                }
-                Action("创建我的出行计划", Modifier.weight(1f)) {
-                    s.draftStop = null
-                    s.draftEntry = null
-                    s.sheet = "创建计划"
-                }
-            }
-            if (search)
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    var level by rememberSaveable { mutableIntStateOf(1) }
+    val topOverlayPaddingPx = with(LocalDensity.current) { (if (search) 168.dp else 116.dp).roundToPx() }
+
+    Box(Modifier.fillMaxSize()) {
+        MapDraggableSheetScaffold(
+            sheetLevel = level,
+            onSheetLevelChange = { level = it },
+            peekRatio = 0.15f,
+            halfRatio = 0.48f,
+            expandedRatio = 0.87f,
+            sheetColor = Milk,
+            sheetCornerRadius = 24.dp,
+            mapContent = { bottomPadPx ->
+                TravelMap(
+                    s = s,
+                    items = items,
+                    selected = selected,
+                    route = false,
+                    focusTarget = focusCoord,
+                    focusToken = focusToken,
+                    locateToken = locateToken,
+                    mapTopPaddingPx = topOverlayPaddingPx,
+                    mapBottomPaddingPx = bottomPadPx,
+                    onCityDetected = { detected ->
+                        if (detected.isNotBlank() && detected != city) {
+                            s.hint("当前位于 $detected")
+                        }
+                    },
                 ) {
-                    Box(Modifier.weight(1f)) { Field("搜日记、城市、作者", query) { query = it } }
-                    Action("搜全国地点", bg = Mint) { showPoiPicker = true }
+                    selected = it
                 }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                key(refresh) {
-                    TravelMap(
-                        s = s,
-                        items = items,
-                        selected = selected,
-                        route = false,
-                        focusTarget = focusCoord,
-                        focusToken = focusToken,
-                        onCityDetected = { detected ->
-                            if (detected.isNotBlank() && detected != city) {
-                                s.hint("当前位于 $detected")
-                            }
-                        },
-                    ) { selected = it }
-                }
-                Box(Modifier.padding(12.dp)) {
-                    Choices(tags, filter) {
-                        filter = it
-                        order = 0
-                    }
-                }
-                ToolRefresh(Modifier.align(Alignment.CenterEnd).padding(10.dp)) {
-                    refresh++
-                    selected = null
-                    s.refreshFromCloud(false)
-                }
-            }
-        }
-        Column(
-            Modifier.align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(height * fraction)
-                .background(Milk, RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
-        ) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .draggable(
-                        rememberDraggableState { drag += it },
-                        Orientation.Vertical,
-                        onDragStopped = { velocity ->
-                            val delta = if (kotlin.math.abs(velocity) > 400) velocity else drag
-                            level =
-                                (level +
-                                        when {
-                                            delta < -22 -> 1
-                                            delta > 22 -> -1
-                                            else -> 0
-                                        })
-                                    .coerceIn(0, 2)
-                            drag = 0f
-                        },
-                    )
-            ) {
-                Box(
-                    Modifier.align(Alignment.CenterHorizontally)
-                        .padding(top = 10.dp, bottom = 12.dp)
-                        .size(38.dp, 4.dp)
-                        .background(Color.LightGray, CircleShape)
-                )
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    listOf("热门帖子", "附近最新", "高赞避坑").forEachIndexed { i, t ->
-                        Column(
-                            Modifier.clickable {
-                                order = i
-                                if (level == 0) level = 1
-                            }
+            },
+            topOverlay = {
+                Column(Modifier.fillMaxWidth()) {
+                    // Solid opaque top bar: zero map pin bleed-through!
+                    Column(Modifier.fillMaxWidth().background(Milk)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Label(
-                                t,
-                                if (i == order) 18 else 14,
-                                if (i == order) Ink else Gray,
-                                true,
+                            Box {
+                                Row(
+                                    Modifier.clip(CircleShape)
+                                        .clickable { cities = true }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Label(city, 17, Ink, true)
+                                    Icon(Icons.Rounded.KeyboardArrowDown, "切换城市", Modifier.size(18.dp), Ink)
+                                }
+                                DropdownMenu(cities, { cities = false }) {
+                                    feed
+                                        .map { it.city }
+                                        .distinct()
+                                        .forEach {
+                                            DropdownMenuItem(
+                                                { Text(it) },
+                                                {
+                                                    city = it
+                                                    cities = false
+                                                    filter = 0
+                                                    query = ""
+                                                    order = 0
+                                                },
+                                            )
+                                        }
+                                }
+                            }
+                            Tool(Icons.Rounded.Search, "搜索", Color.White) {
+                                search = !search
+                                query = ""
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Row(
+                                Modifier.heightIn(min = 42.dp)
+                                    .clip(CircleShape)
+                                    .background(Pine)
+                                    .clickable {
+                                        s.draftStop = null
+                                        s.draftEntry = null
+                                        s.draftCity = city
+                                        s.open("创建计划")
+                                    }
+                                    .padding(horizontal = 15.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Rounded.AddLocationAlt, null, Modifier.size(16.dp), Lime)
+                                Label("创建出行计划", 13, Color.White, true, lines = 1)
+                            }
+                        }
+                        if (search) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(Modifier.weight(1f)) { Field("搜日记、城市、作者", query) { query = it } }
+                                Action("全国地点", bg = Mint) { showPoiPicker = true }
+                            }
+                        }
+                        HorizontalDivider(color = Hairline)
+                    }
+
+                    // Filter chip strip with right-edge gradient fade so chips never hard-clip into Refresh!
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            Choices(tags, filter, trailingPadding = 24.dp) {
+                                filter = it
+                                order = 0
+                            }
+                            Box(
+                                Modifier.align(Alignment.CenterEnd)
+                                    .width(24.dp)
+                                    .height(38.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color.Transparent, Milk.copy(alpha = 0.88f))
+                                        )
+                                    )
                             )
-                            if (i == order)
-                                Spacer(Modifier.size(30.dp, 4.dp).background(Lime, CircleShape))
+                        }
+                        ToolRefresh(Modifier) {
+                            selected = null
+                            s.refreshFromCloud(false)
                         }
                     }
                 }
-            }
-            if (items.isEmpty())
-                Label("这里还没有相关日记", color = Gray, modifier = Modifier.padding(22.dp))
-            Wall(s, items, bottomSpace = DockHeight + 24.dp)
-        }
-        if (level < 2)
-            selected?.let { e ->
-                Row(
-                    Modifier.align(Alignment.BottomCenter)
-                        .padding(bottom = height * fraction + 6.dp, start = 10.dp, end = 10.dp)
-                        .background(Color.White, Round)
-                        .clickable { s.read(e) }
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            },
+            floatingAboveSheet = {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Photo(e.image, Modifier.size(50.dp).clip(Round), e.photos.firstOrNull())
-                    Column(Modifier.weight(1f)) {
-                        Label(e.title, bold = true, lines = 1)
-                        Label(s.distanceLabel(e.lat, e.lng, e.city) + " · 查看详情", 12, Gray)
+                    selected?.let { e ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .shadow(6.dp, RoundedCornerShape(16.dp), ambientColor = Color.Black.copy(.12f))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .clickable { s.read(e) }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Photo(e.image, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)), e.photos.firstOrNull())
+                            Column(Modifier.weight(1f)) {
+                                Label(e.title, 14, Ink, true, lines = 1)
+                                Label(s.distanceLabel(e.lat, e.lng, e.city) + " · 查看详情", 12, Gray, lines = 1)
+                            }
+                            Action("＋ 备选", bg = Mint) { s.add(e) }
+                        }
                     }
-                    Action("＋ 行程备选") { s.add(e) }
+                    // Always-visible Map Controls right above the sheet edge (Location + Fullscreen toggle!)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.shadow(4.dp, CircleShape, ambientColor = Color.Black.copy(.09f))
+                                .clip(CircleShape)
+                                .background(Color.White.copy(.96f))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(Modifier.size(7.dp).background(Pine, CircleShape))
+                            Label("$city · ${items.size} 条探索", 12, Ink, true)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Tool(Icons.Rounded.MyLocation, "回到当前位置", Color.White.copy(.96f)) {
+                            locateToken++
+                        }
+                        Tool(
+                            if (level == 0) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                            if (level == 0) "恢复瀑布流" else "全屏看地图",
+                            Color.White.copy(.96f),
+                        ) {
+                            level = if (level == 0) 1 else 0
+                        }
+                    }
                 }
-            }
+            },
+            sheetHeader = { dragMod ->
+                Column(Modifier.fillMaxWidth().then(dragMod)) {
+                    Box(
+                        Modifier.align(Alignment.CenterHorizontally)
+                            .padding(top = 10.dp, bottom = 10.dp)
+                            .size(38.dp, 4.dp)
+                            .background(Color(0xffd2d4ce), CircleShape)
+                    )
+                    // Equal left/right edges (14.dp) aligned strictly with the Wall grid below!
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf("热门帖子", "附近最新", "高赞避坑").forEachIndexed { i, t ->
+                            Column(
+                                Modifier.clickable {
+                                    order = i
+                                    if (level == 0) level = 1
+                                }.padding(vertical = 4.dp)
+                            ) {
+                                Label(
+                                    t,
+                                    if (i == order) 17 else 14,
+                                    if (i == order) Ink else Gray,
+                                    i == order,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Spacer(
+                                    Modifier.size(26.dp, 3.dp)
+                                        .background(if (i == order) Pine else Color.Transparent, CircleShape)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            sheetBody = { extraBottomPadding ->
+                Column(Modifier.fillMaxSize()) {
+                    if (items.isEmpty()) {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 20.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .border(1.dp, Hairline, RoundedCornerShape(16.dp))
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Label("当前筛选下还没有相关日记", 15, Ink, true)
+                            Label("可以切回全部标签，或直接搜索全国真实地点加入行程。", 13, Gray)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (filter != 0 || query.isNotBlank()) {
+                                    Action("查看全部", bg = Pine) {
+                                        filter = 0
+                                        query = ""
+                                    }
+                                }
+                                Action("搜全国地点", bg = Mint) { showPoiPicker = true }
+                            }
+                        }
+                    } else {
+                        Wall(s, items, bottomSpace = extraBottomPadding + 20.dp)
+                    }
+                }
+            },
+        )
         if (showPoiPicker) {
             PoiSearchDialog(
                 cityHint = city,
@@ -244,7 +341,10 @@ fun Explore(s: Studio) {
                             lat = poi.lat,
                             lng = poi.lng,
                             city = poi.city.ifBlank { city },
-                            body = listOf(poi.city, poi.district, poi.address).filter { it.isNotBlank() }.joinToString(" · "),
+                            body =
+                                listOf(poi.city, poi.district, poi.address)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · "),
                             id = "poi_${poi.id.ifBlank { poi.title }}",
                             address = poi.address,
                             district = poi.district,
@@ -268,8 +368,15 @@ fun TravelMap(
     selected: Entry?,
     route: Boolean,
     routePolyline: List<LatLng> = emptyList(),
+    routeSegments: List<MapRouteSegment> = emptyList(),
+    dayBadges: List<MapDayBadge> = emptyList(),
+    onDayBadgeClick: (Int) -> Unit = {},
+    pinColors: List<Int> = emptyList(),
     focusTarget: LatLng? = null,
     focusToken: Int = 0,
+    locateToken: Int = 0,
+    mapTopPaddingPx: Int = 0,
+    mapBottomPaddingPx: Int = 0,
     onCityDetected: ((String) -> Unit)? = null,
     pick: (Entry?) -> Unit,
 ) {
@@ -296,11 +403,22 @@ fun TravelMap(
         }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    BoxWithConstraints(Modifier.fillMaxSize().clip(Round)) {
+    LaunchedEffect(locateToken) {
+        if (locateToken > 0) {
+            if (!enabled) {
+                zoom = 1f
+                pan = Offset.Zero
+                s.hint("示意地图已回到中心")
+            } else {
+                locate.launch(LocationHelper.LOCATION_PERMISSIONS)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         if (enabled) {
-            // 45m Snap-to-Spot grouping on explore map so co-located posts show an accurate count badge
+            // 260m anti-overlap clustering on explore map + cap to top 6 clusters so photo cards stay readable!
             val groupedPins =
-                remember(items, route) {
+                remember(items, route, pinColors, selected?.id) {
                     if (route) {
                         items.mapIndexed { i, e ->
                             MapPinItem(
@@ -309,7 +427,7 @@ fun TravelMap(
                                 imageResId = null,
                                 authorName = e.author,
                                 categoryLabel = e.tag,
-                                cardAccentColor = 0xff306553.toInt(),
+                                cardAccentColor = pinColors.getOrNull(i) ?: 0xff224f40.toInt(),
                                 lat = e.lat,
                                 lng = e.lng,
                                 badgeNumber = i + 1,
@@ -318,11 +436,22 @@ fun TravelMap(
                     } else {
                         val clusters = mutableListOf<MutableList<Entry>>()
                         items.forEach { e ->
-                            val hit = clusters.firstOrNull { haversineMeters(it.first().lat, it.first().lng, e.lat, e.lng) <= 45 }
+                            val hit =
+                                clusters.firstOrNull {
+                                    haversineMeters(it.first().lat, it.first().lng, e.lat, e.lng) <=
+                                        260
+                                }
                             if (hit != null) hit.add(e) else clusters.add(mutableListOf(e))
                         }
-                        clusters.map { grp ->
-                            val top = grp.first()
+                        val prioritized =
+                            clusters
+                                .sortedByDescending { grp ->
+                                    (if (grp.any { it.id == selected?.id }) 100000 else 0) +
+                                        grp.first().hearts()
+                                }
+                                .take(6)
+                        prioritized.map { grp ->
+                            val top = grp.firstOrNull { it.id == selected?.id } ?: grp.first()
                             val label = if (grp.size > 1) "${top.tag}·${grp.size}篇" else top.tag
                             MapPinItem(
                                 id = top.id,
@@ -330,7 +459,7 @@ fun TravelMap(
                                 imageResId = top.image,
                                 authorName = top.author,
                                 categoryLabel = label,
-                                cardAccentColor = 0xff306553.toInt(),
+                                cardAccentColor = 0xff224f40.toInt(),
                                 lat = top.lat,
                                 lng = top.lng,
                                 badgeNumber = null,
@@ -344,11 +473,16 @@ fun TravelMap(
                 { id -> pick(items.find { it.id == id }) },
                 Modifier.fillMaxSize(),
                 onMapClick = { pick(null) },
-                cameraTarget = target?.let { it to 15f },
+                cameraTarget = target?.let { it to 15.2f },
                 cameraMoveToken = move,
                 showMyLocationDot = s.userLat != null,
                 drawRoutePolyline = route,
                 routePolyline = routePolyline,
+                routeSegments = routeSegments,
+                dayBadges = dayBadges,
+                onDayBadgeClick = onDayBadgeClick,
+                mapTopPaddingPx = mapTopPaddingPx,
+                mapBottomPaddingPx = mapBottomPaddingPx,
                 onReady = s::mapLoaded,
                 onUnavailable = {
                     s.selectMap(false, persist = false)
@@ -467,16 +601,6 @@ fun TravelMap(
                 } else Label("示意地图", 10, Gray)
             }
         }
-        if (!route)
-            Box(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 42.dp)) {
-                Tool(Icons.Rounded.MyLocation, "回到当前位置") {
-                    if (!enabled) {
-                        zoom = 1f
-                        pan = Offset.Zero
-                        s.hint("示意地图已回到中心")
-                    } else locate.launch(LocationHelper.LOCATION_PERMISSIONS)
-                }
-            }
     }
 }
 
@@ -491,6 +615,19 @@ fun Studio.add(e: Entry) {
 }
 
 @Composable
+private fun PostAvatar(s: Studio, e: Entry, size: Int) {
+    val user = s.cloudUsers.find { it.id == e.authorId }
+    when {
+        e.id.startsWith("local") || e.authorId == s.authUserId -> MyAvatar(size, s.data.avatarUrl)
+        user == null -> Face(e.author.hashCode().and(3), size)
+        user.avatarUrl.isNotBlank() -> MyAvatar(size, user.avatarUrl)
+        user.avatarKey.startsWith("visitor_") ->
+            Face(user.avatarKey.substringAfter('_').toIntOrNull()?.coerceIn(0, 3) ?: 0, size)
+        else -> Photo(drawableForKey(user.avatarKey), Modifier.size(size.dp).clip(CircleShape))
+    }
+}
+
+@Composable
 fun Wall(
     s: Studio,
     items: List<Entry>,
@@ -500,49 +637,87 @@ fun Wall(
 ) {
     LazyVerticalStaggeredGrid(
         StaggeredGridCells.Fixed(2),
-        modifier,
-        contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, bottomSpace),
-        verticalItemSpacing = 14.dp,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier.background(Milk),
+        contentPadding = PaddingValues(14.dp, 8.dp, 14.dp, bottomSpace),
+        verticalItemSpacing = 10.dp,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         itemsIndexed(items) { i, e ->
-            Column(Modifier.clip(Round).background(Color.White).clickable { s.read(e) }) {
+            Column(
+                Modifier.clip(RoundedCornerShape(14.dp))
+                    .background(Color.White)
+                    .border(0.8.dp, Hairline, RoundedCornerShape(14.dp))
+                    .clickable { s.read(e) }
+            ) {
                 Box {
                     Photo(
                         e.image,
                         Modifier.fillMaxWidth()
-                            .aspectRatio(if (i % 3 == 0) .83f else 1.14f)
-                            .clip(Round),
+                            .aspectRatio(
+                                when (i % 4) {
+                                    0,
+                                    3 -> .79f
+                                    1 -> .94f
+                                    else -> 1.15f
+                                }
+                            ),
                         e.photos.firstOrNull(),
                     )
-                    Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
-                        Tag(
-                            if (mine) (if (e.public) "公开" else "私密")
-                            else e.place + " · " + s.distanceLabel(e.lat, e.lng, e.city),
-                            Ink.copy(.66f),
-                            Color.White,
-                        )
-                    }
+                    if (mine || e.photos.size > 1)
+                        Box(Modifier.align(Alignment.TopEnd).padding(7.dp)) {
+                            Tag(
+                                if (mine) (if (e.public) "公开" else "私密") else "${e.photos.size} 张",
+                                Ink.copy(.53f),
+                                Color.White,
+                            )
+                        }
                 }
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Column(
+                    Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (e.place.isNotBlank())
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Place, null, Modifier.size(13.dp), Leaf)
+                            Label(
+                                e.place + " · " + s.distanceLabel(e.lat, e.lng, e.city),
+                                11,
+                                Gray,
+                                modifier = Modifier.padding(start = 2.dp),
+                                lines = 1,
+                            )
+                        }
                     Label(e.title, 15, bold = true, lines = 2)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (mine || e.id.startsWith("local") || e.authorId == s.authUserId) MyAvatar(22, s.data.avatarUrl) else Face(i % 4, 22)
+                        PostAvatar(s, e, 21)
                         Label(
                             if (mine) "我" else e.author,
-                            11,
+                            12,
                             Gray,
-                            modifier = Modifier.weight(1f).padding(start = 4.dp),
+                            modifier = Modifier.weight(1f).padding(horizontal = 5.dp),
                             lines = 1,
                         )
                         if (!e.public) Label("仅自己可见", 11, Gray)
                         else {
                             val liked = e.id in s.data.likes
-                            Label(
-                                if (liked) "♥ ${e.hearts()}" else "♡ ${e.hearts()}",
-                                12,
-                                if (liked) Red else Gray,
-                            )
+                            Row(
+                                Modifier.clickable { s.toggleLike(e) }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (liked) Icons.Rounded.Favorite
+                                    else Icons.Rounded.FavoriteBorder,
+                                    "点赞",
+                                    Modifier.size(18.dp),
+                                    if (liked) Red else Gray,
+                                )
+                                Label(
+                                    e.hearts().toString(),
+                                    12,
+                                    Gray,
+                                    modifier = Modifier.padding(start = 3.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -552,169 +727,374 @@ fun Wall(
 }
 
 @Composable
+private fun PostButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    count: Int,
+    tint: Color = Ink,
+    click: () -> Unit,
+) {
+    Row(
+        Modifier.clip(CircleShape)
+            .clickable(onClick = click)
+            .padding(horizontal = 5.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, title, Modifier.size(23.dp), tint)
+        Label(
+            if (count > 9999) "9999+" else count.toString(),
+            12,
+            tint,
+            modifier = Modifier.padding(start = 3.dp),
+        )
+    }
+}
+
+@Composable
 fun Detail(s: Studio) {
     val d = s.data
     var link by remember { mutableStateOf(false) }
-    var commentDraft by remember { mutableStateOf("") }
+    var editingNote by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var commentDraft by rememberSaveable { mutableStateOf("") }
+    var writing by remember { mutableStateOf(false) }
     val own = d.notes.find { it.id == s.selected.id }
-    val freshCloud = s.cloudPosts.find { it.id == s.selected.id }
-    val e = own ?: freshCloud ?: s.selected
+    val e = own ?: s.cloudPosts.find { it.id == s.selected.id } ?: s.selected
     val comments = s.postComments[e.id].orEmpty()
-
-    LaunchedEffect(e.id) {
-        if (!e.id.startsWith("poi_")) s.loadPostComments(e.id)
-    }
-
-    Column {
-        Bar(e.place.ifBlank { "我的笔记" }, s::back)
-        Body(Modifier.weight(1f)) {
-            if (e.photos.isEmpty())
-                Photo(e.image, Modifier.fillMaxWidth().aspectRatio(1.15f).clip(Round))
-            e.photos.forEach {
-                Photo(e.image, Modifier.fillMaxWidth().aspectRatio(1f).clip(Round), it)
-            }
-            Label(e.title, 23, bold = true)
+    val post = !e.id.startsWith("poi_") && e.public
+    val context = LocalContext.current
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(e.id) { if (post) s.loadPostComments(e.id) }
+    Column(Modifier.fillMaxSize().background(Color.White)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Tool(Icons.Rounded.ChevronLeft, "返回", action = s::back)
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.weight(1f).clickable(enabled = own == null && e.authorId.isNotBlank()) {
+                    s.openPeerProfile(e.authorId)
+                },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    Modifier.clickable(enabled = own == null && e.authorId.isNotBlank()) {
-                        s.openPeerProfile(e.authorId)
-                    }
-                ) {
-                    Tag(
-                        if (own != null) "我 · " + if (e.public) "公开" else "私密"
-                        else "${e.author} · ${e.tag}  ↗"
-                    )
-                }
-                if (e.address.isNotBlank()) {
-                    Label(e.address, 12, Gray, lines = 1, modifier = Modifier.weight(1f))
-                }
-            }
-            if (e.body.isNotBlank() || own == null)
-                Label(e.body.ifBlank { "这次在${e.place}慢慢逛了一圈。喜欢这里傍晚的光，留点时间，沿着附近的小路随意走走。" }, 16)
-            if (own != null && e.place.isBlank()) {
-                Option("关联全国真实地点后可公开", Icons.Rounded.Place) { link = true }
-            }
-            if (link && own != null) {
-                PoiSearchDialog(
-                    cityHint = s.detectedCity.ifBlank { e.city.ifBlank { "西安" } },
-                    userLat = s.userLat,
-                    userLng = s.userLng,
-                    title = "为笔记关联真实地点",
-                    onDismiss = { link = false },
-                    onSelect = { poi ->
-                        val updated =
-                            e.copy(
-                                place = poi.title,
-                                city = poi.city.ifBlank { e.city.ifBlank { "西安" } },
-                                lat = poi.lat,
-                                lng = poi.lng,
-                                address = poi.address,
-                                district = poi.district,
-                            )
-                        s.publishNote(updated, false)
-                        s.selected = updated
-                        link = false
-                    },
+                PostAvatar(s, e, 34)
+                Label(
+                    e.author.ifBlank { e.city },
+                    15,
+                    bold = true,
+                    lines = 1,
+                    modifier = Modifier.padding(start = 8.dp),
                 )
             }
-            if (!e.id.startsWith("poi_")) {
-                HorizontalDivider(color = Fog)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Label("评论（${maxOf(comments.size, e.commentCount)}）", 16, Ink, true)
-                    Label("♥ ${e.hearts()}  ·  ★ ${e.bookmarkCount}", 12, Gray)
+            if (own == null && e.authorId.isNotBlank() && e.authorId != s.authUserId) {
+                Label(
+                    if (s.isFollowing(e.authorId)) "已关注" else "关注",
+                    13,
+                    Leaf,
+                    true,
+                    Modifier.clip(CircleShape)
+                        .border(1.dp, Lime, CircleShape)
+                        .clickable { s.toggleFollow(e.authorId) }
+                        .padding(horizontal = 15.dp, vertical = 6.dp),
+                )
+            }
+            if (own != null) {
+                Tool(Icons.Rounded.Edit, "编辑笔记") { editingNote = true }
+                Tool(Icons.Rounded.DeleteOutline, "删除笔记") { confirmDelete = true }
+            }
+            if (e.public)
+                Tool(Icons.Rounded.Share, "分享") {
+                    val intent =
+                        android.content
+                            .Intent(android.content.Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(
+                                android.content.Intent.EXTRA_TEXT,
+                                listOf(e.title, e.body, e.place)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n"),
+                            )
+                    context.startActivity(android.content.Intent.createChooser(intent, "分享旅行日记"))
                 }
-                if (comments.isEmpty()) {
-                    Label(
-                        if (s.commentsLoadingPostId == e.id) "正在加载评论…" else "还没有评论，来说说你的避坑或打卡体验吧～",
-                        13,
-                        Gray,
-                    )
-                } else {
-                    comments.forEach { c ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White)
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Box(
-                                Modifier.clickable(enabled = c.authorId != s.authUserId) {
-                                    s.openPeerProfile(c.authorId)
-                                }
-                            ) {
-                                if (c.authorAvatarUrl.isNotBlank()) {
-                                    Photo(R.drawable.art_me, Modifier.size(34.dp).clip(CircleShape), c.authorAvatarUrl)
-                                } else if (c.authorAvatarKey.startsWith("visitor_")) {
-                                    Face(c.authorAvatarKey.removePrefix("visitor_").toIntOrNull()?.coerceIn(0, 3) ?: 0, 34)
-                                } else {
-                                    Photo(drawableForKey(c.authorAvatarKey), Modifier.size(34.dp).clip(CircleShape))
-                                }
+        }
+        Column(Modifier.weight(1f).verticalScroll(scroll)) {
+            PhotoPages(e.image, e.photos, Modifier.fillMaxWidth().aspectRatio(.93f))
+            Column(
+                Modifier.fillMaxWidth().padding(17.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
+            ) {
+                Label(e.title, 21, bold = true)
+                if (e.body.isNotBlank()) Label(e.body, 16)
+                if (e.tag.isNotBlank()) Label("#" + e.tag, 15, Leaf, true)
+                if (e.place.isNotBlank()) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Fog)
+                            .clickable { s.add(e) }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Place, null, tint = Leaf)
+                        Column(Modifier.weight(1f)) {
+                            Label(e.place, 15, bold = true)
+                            Label(e.address.ifBlank { e.city }, 12, Gray, lines = 1)
+                        }
+                        Label("＋ 加入计划", 13, Leaf, true)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Mint)
+                            .clickable {
+                                val cityKey = e.city.cityName()
+                                val sameCityPosts =
+                                    s.exploreEntries()
+                                        .filter { it.city.cityName() == cityKey && it.place.isNotBlank() && it.place != e.place }
+                                        .sortedByDescending { (if (it.authorId == e.authorId) 10000 else 0) + it.hearts() }
+                                        .take(5)
+                                val templateStops = (listOf(e) + sameCityPosts).map { it.asTripStop() }
+                                s.openCreateFromTemplate("${cityKey} · 同款路线", templateStops)
                             }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Label(c.authorName, 13, Ink, true)
-                                    Label(formatIsoTime(c.createdAt), 11, Gray)
-                                    Spacer(Modifier.weight(1f))
-                                    if (c.authorId == s.authUserId) {
-                                        Label(
-                                            "删除",
-                                            11,
-                                            Red,
-                                            modifier = Modifier.clickable { s.deletePostComment(e.id, c.id) },
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp), Pine)
+                        Label("一键抄作业 · 复制「${e.city.cityName()}」同款行程草稿", 13, Pine, true, Modifier.weight(1f))
+                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), Pine)
+                    }
+                } else if (own != null) Option("关联地点", Icons.Rounded.Place) { link = true }
+                if (link && own != null) {
+                    PoiSearchDialog(
+                        cityHint = s.detectedCity.ifBlank { e.city.ifBlank { "西安" } },
+                        userLat = s.userLat,
+                        userLng = s.userLng,
+                        title = "为笔记关联真实地点",
+                        onDismiss = { link = false },
+                        onSelect = { poi ->
+                            val updated =
+                                e.copy(
+                                    place = poi.title,
+                                    city = poi.city.ifBlank { e.city.ifBlank { "西安" } },
+                                    lat = poi.lat,
+                                    lng = poi.lng,
+                                    address = poi.address,
+                                    district = poi.district,
+                                )
+                            s.publishNote(updated, false)
+                            s.selected = updated
+                            link = false
+                        },
+                    )
+                }
+
+                if (post) {
+                    HorizontalDivider(color = Fog)
+                    Label("共 ${maxOf(comments.size,e.commentCount)} 条评论", 15, bold = true)
+                    if (comments.isEmpty()) {
+                        Label(
+                            if (s.commentsLoadingPostId == e.id) "正在加载评论…"
+                            else "还没有评论，来说说你的避坑或打卡体验吧～",
+                            13,
+                            Gray,
+                        )
+                    } else {
+                        comments.forEach { c ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White)
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Box(
+                                    Modifier.clickable(enabled = c.authorId != s.authUserId) {
+                                        s.openPeerProfile(c.authorId)
+                                    }
+                                ) {
+                                    if (c.authorAvatarUrl.isNotBlank()) {
+                                        Photo(
+                                            R.drawable.art_me,
+                                            Modifier.size(34.dp).clip(CircleShape),
+                                            c.authorAvatarUrl,
+                                        )
+                                    } else if (c.authorAvatarKey.startsWith("visitor_")) {
+                                        Face(
+                                            c.authorAvatarKey
+                                                .removePrefix("visitor_")
+                                                .toIntOrNull()
+                                                ?.coerceIn(0, 3) ?: 0,
+                                            34,
+                                        )
+                                    } else {
+                                        Photo(
+                                            drawableForKey(c.authorAvatarKey),
+                                            Modifier.size(34.dp).clip(CircleShape),
                                         )
                                     }
                                 }
-                                Label(c.content, 14, Ink)
+                                Column(
+                                    Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Label(c.authorName, 13, Ink, true)
+                                        Label(formatIsoTime(c.createdAt), 11, Gray)
+                                        Spacer(Modifier.weight(1f))
+                                        if (c.authorId == s.authUserId) {
+                                            Label(
+                                                "删除",
+                                                11,
+                                                Red,
+                                                modifier =
+                                                    Modifier.clickable {
+                                                        s.deletePostComment(e.id, c.id)
+                                                    },
+                                            )
+                                        }
+                                    }
+                                    Label(c.content, 14, Ink)
+                                }
                             }
                         }
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = commentDraft,
-                        onValueChange = { commentDraft = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("写一条评论…") },
-                        shape = Round,
-                        singleLine = true,
-                    )
-                    Action("发送", bg = Lime) {
-                        if (commentDraft.isNotBlank()) {
-                            s.addPostComment(e.id, commentDraft)
-                            commentDraft = ""
-                        }
+            }
+        }
+        HorizontalDivider(color = Fog)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (post) {
+                Label(
+                    "说点什么…",
+                    14,
+                    Gray,
+                    modifier =
+                        Modifier.weight(1f)
+                            .clip(CircleShape)
+                            .background(Fog)
+                            .clickable { writing = true }
+                            .padding(12.dp),
+                    lines = 1,
+                )
+                if (own == null) {
+                    val liked = e.id in d.likes
+                    val saved = e.id in d.saved
+                    PostButton(
+                        if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        "点赞",
+                        e.hearts(),
+                        if (liked) Red else Ink,
+                    ) {
+                        s.toggleLike(e)
+                    }
+                    PostButton(
+                        if (saved) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        "收藏",
+                        e.bookmarkCount,
+                        if (saved) Color(0xffbe8521) else Ink,
+                    ) {
+                        s.toggleSave(e)
                     }
                 }
+                PostButton(
+                    Icons.Rounded.ChatBubbleOutline,
+                    "评论",
+                    maxOf(comments.size, e.commentCount),
+                ) {
+                    if (comments.isEmpty()) writing = true
+                    else scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+                }
             }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
             if (own != null)
-                Action(if (e.public) "撤回公开" else "公开到探索", Modifier.weight(1f)) {
-                    if (e.place.isBlank()) link = true
-                    else s.toggleNotePublic(e)
+                Action(
+                    if (e.public) "撤回公开" else "公开到探索",
+                    if (post) Modifier else Modifier.weight(1f),
+                ) {
+                    if (e.place.isBlank()) link = true else s.toggleNotePublic(e)
                 }
-            else {
-                Action(if (e.id in d.saved) "已收藏" else "收藏", bg = Sky) {
-                    s.toggleSave(e)
-                }
-                Action(if (e.id in d.likes) "已赞 ${e.hearts()}" else "点赞 ${e.hearts()}", bg = Peach) {
-                    s.toggleLike(e)
-                }
-            }
-            if (e.place.isNotBlank()) Action("＋ 加入计划", Modifier.weight(1f)) { s.add(e) }
+            if (!post && e.place.isNotBlank()) Action("加入计划", Modifier.weight(1f), Ink) { s.add(e) }
         }
+    }
+    if (writing)
+        AlertDialog(
+            onDismissRequest = { writing = false },
+            title = { Text("写评论") },
+            text = { Field("说点什么…", commentDraft, true) { commentDraft = it } },
+            confirmButton = {
+                TextButton(
+                    enabled = commentDraft.isNotBlank(),
+                    onClick = {
+                        s.addPostComment(e.id, commentDraft.trim())
+                        commentDraft = ""
+                        writing = false
+                    },
+                ) {
+                    Text("发送")
+                }
+            },
+            dismissButton = { TextButton({ writing = false }) { Text("取消") } },
+        )
+    if (editingNote && own != null) {
+        var titleDraft by remember(own.id) { mutableStateOf(own.title) }
+        var bodyDraft by remember(own.id) { mutableStateOf(own.body) }
+        AlertDialog(
+            onDismissRequest = { editingNote = false },
+            title = { Text("编辑笔记") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Field("标题", titleDraft) { titleDraft = it }
+                    Field("正文", bodyDraft, true) { bodyDraft = it }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = titleDraft.isNotBlank() || bodyDraft.isNotBlank(),
+                    onClick = {
+                        val updated =
+                            own.copy(
+                                title = titleDraft.trim().ifBlank { own.title },
+                                body = bodyDraft.trim(),
+                            )
+                        s.publishNote(updated, false)
+                        s.selected = updated
+                        editingNote = false
+                    },
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = { TextButton({ editingNote = false }) { Text("取消") } },
+        )
+    }
+    if (confirmDelete && own != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除这篇笔记？") },
+            text = { Text("删除后将同步从云端移除，不可恢复。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        s.deleteNote(own)
+                        s.back()
+                    }
+                ) {
+                    Text("删除", color = Red)
+                }
+            },
+            dismissButton = { TextButton({ confirmDelete = false }) { Text("取消") } },
+        )
     }
 }

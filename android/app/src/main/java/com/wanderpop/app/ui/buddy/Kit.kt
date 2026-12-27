@@ -1,5 +1,7 @@
 package com.wanderpop.app.ui.buddy
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -18,6 +20,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -26,9 +29,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.graphics.BitmapFactory
-import android.util.LruCache
-import androidx.compose.ui.platform.LocalContext
 import com.wanderpop.app.R
 import java.io.File
 import java.security.MessageDigest
@@ -37,31 +37,32 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 
 val Ink = Color(0xff1e1e20)
-val Gray = Color(0xff77777e)
+val Gray = Color(0xff5f6168)
 val Milk = Color(0xfffbfaf8)
 val Fog = Color(0xffefefe9)
 val Lime = Color(0xffcfe89c)
 val Mint = Color(0xffe8f3d6)
-val Leaf = Color(0xff45672b)
+val Leaf = Color(0xff224f40)
 val DockHeight = 72.dp
 val Peach = Color(0xffffeadc)
 val Sky = Color(0xffe5f1ff)
 val Red = Color(0xffcc5144)
-val Round = RoundedCornerShape(24.dp)
+val Round = RoundedCornerShape(20.dp)
 val tones = listOf(Peach, Sky, Mint, Color(0xfffff0be))
 
 private val remoteBitmapCache = LruCache<String, ImageBitmap>(48)
 
 private fun sha256Hex(input: String): String =
-    MessageDigest.getInstance("SHA-256")
-        .digest(input.toByteArray())
-        .joinToString("") { "%02x".format(it) }
+    MessageDigest.getInstance("SHA-256").digest(input.toByteArray()).joinToString("") {
+        "%02x".format(it)
+    }
 
 private fun decodeSampledFile(path: String): ImageBitmap? {
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, options)
     if (options.outWidth <= 0 || options.outHeight <= 0) return null
     options.inJustDecodeBounds = false
+    options.inSampleSize = 1
     while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1600) {
         options.inSampleSize *= 2
     }
@@ -69,7 +70,12 @@ private fun decodeSampledFile(path: String): ImageBitmap? {
 }
 
 @Composable
-fun Photo(res: Int, modifier: Modifier, file: String? = null) {
+fun Photo(
+    res: Int,
+    modifier: Modifier,
+    file: String? = null,
+    scale: ContentScale = ContentScale.Crop,
+) {
     val context = LocalContext.current
     val bitmap by
         produceState<ImageBitmap?>(
@@ -87,28 +93,32 @@ fun Photo(res: Int, modifier: Modifier, file: String? = null) {
             value =
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        if (file.startsWith("http://") || file.startsWith("https://")) {
-                            val cacheDir = File(context.cacheDir, "img_cache").apply { mkdirs() }
-                            val cached = File(cacheDir, sha256Hex(file) + ".img")
-                            if (!cached.exists() || cached.length() == 0L) {
-                                val req = Request.Builder().url(file).get().build()
-                                SupabaseStore.httpClient.newCall(req).execute().use { resp ->
-                                    if (resp.isSuccessful) {
-                                        resp.body?.bytes()?.let { cached.writeBytes(it) }
+                            if (file.startsWith("http://") || file.startsWith("https://")) {
+                                val cacheDir =
+                                    File(context.cacheDir, "img_cache").apply { mkdirs() }
+                                val cached = File(cacheDir, sha256Hex(file) + ".img")
+                                if (!cached.exists() || cached.length() == 0L) {
+                                    val req = Request.Builder().url(file).get().build()
+                                    SupabaseStore.httpClient.newCall(req).execute().use { resp ->
+                                        if (resp.isSuccessful) {
+                                            resp.body?.bytes()?.let { cached.writeBytes(it) }
+                                        }
                                     }
                                 }
+                                if (cached.exists() && cached.length() > 0L) {
+                                    decodeSampledFile(cached.path)?.also {
+                                        remoteBitmapCache.put(file, it)
+                                    }
+                                } else null
+                            } else {
+                                decodeSampledFile(file)?.also { remoteBitmapCache.put(file, it) }
                             }
-                            if (cached.exists() && cached.length() > 0L) {
-                                decodeSampledFile(cached.path)?.also { remoteBitmapCache.put(file, it) }
-                            } else null
-                        } else {
-                            decodeSampledFile(file)?.also { remoteBitmapCache.put(file, it) }
                         }
-                    }.getOrNull()
+                        .getOrNull()
                 }
         }
-    if (bitmap != null) Image(bitmap!!, null, modifier, contentScale = ContentScale.Crop)
-    else Image(painterResource(res), null, modifier, contentScale = ContentScale.Crop)
+    if (bitmap != null) Image(bitmap!!, null, modifier, contentScale = scale)
+    else Image(painterResource(res), null, modifier, contentScale = scale)
 }
 
 @Composable
@@ -171,23 +181,32 @@ fun Label(
 
 @Composable
 fun Tool(icon: ImageVector, desc: String, bg: Color = Color.White, action: () -> Unit) {
-    IconButton(action, Modifier.size(44.dp).background(bg, CircleShape)) {
-        Icon(icon, desc, tint = Ink, modifier = Modifier.size(22.dp))
+    IconButton(action, Modifier.size(48.dp)) {
+        Box(
+            Modifier.size(40.dp)
+                .shadow(3.dp, CircleShape, ambientColor = Color.Black.copy(.08f))
+                .background(bg, CircleShape)
+                .border(0.8.dp, Color(0xffe8e9e4), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, desc, tint = Ink, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
 @Composable
-fun Action(title: String, modifier: Modifier = Modifier, bg: Color = Lime, action: () -> Unit) {
+fun Action(title: String, modifier: Modifier = Modifier, bg: Color = Pine, action: () -> Unit) {
+    val darkBg = bg == Ink || bg == Pine || bg == Leaf
     Box(
         modifier
-            .heightIn(min = 46.dp)
+            .heightIn(min = 44.dp)
             .clip(CircleShape)
             .background(bg)
             .clickable(onClick = action)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Label(title, 14, if (bg == Ink) Color.White else Ink, true, lines = 1)
+        Label(title, 14, if (darkBg) Color.White else Ink, true, lines = 1)
     }
 }
 
@@ -239,21 +258,33 @@ fun Bar(title: String, back: (() -> Unit)? = null, end: @Composable RowScope.() 
 }
 
 @Composable
-fun Choices(items: List<String>, index: Int, choose: (Int) -> Unit) {
+fun Choices(
+    items: List<String>,
+    index: Int,
+    trailingPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    choose: (Int) -> Unit,
+) {
     Row(
-        Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        Modifier.horizontalScroll(rememberScrollState()).padding(end = trailingPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items.forEachIndexed { i, s ->
+            val selected = i == index
             Label(
                 s,
                 13,
-                if (i == index) Color.White else Ink,
-                true,
+                if (selected) Color.White else Ink,
+                selected,
                 Modifier.clip(CircleShape)
-                    .background(if (i == index) Ink else Color.White)
+                    .background(if (selected) Pine else Color.White)
+                    .border(
+                        width = if (selected) 0.dp else 1.dp,
+                        color = if (selected) Color.Transparent else Color(0xffe4e6e0),
+                        shape = CircleShape,
+                    )
                     .clickable { choose(i) }
-                    .padding(horizontal = 15.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                lines = 1,
             )
         }
     }

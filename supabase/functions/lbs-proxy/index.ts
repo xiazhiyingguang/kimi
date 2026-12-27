@@ -221,20 +221,23 @@ Deno.serve(async (req: Request) => {
   if (action === "poi_search") {
     const keyword = String(body.keyword ?? "").trim();
     if (!keyword) return jsonResp({ ok: true, items: [] });
-    const region = String(body.city ?? body.region ?? "").trim();
+    const region = normalizeCity(String(body.city ?? body.region ?? "").trim());
+    const strictCity = body.strict_city !== false && region.length > 0;
     const lat = typeof body.lat === "number" ? body.lat : null;
     const lng = typeof body.lng === "number" ? body.lng : null;
 
     const params = new URLSearchParams({
       keyword,
-      page_size: "12",
+      page_size: "15",
       key,
     });
     if (region) {
       params.set("region", region);
-      params.set("region_fix", "0");
+      // strict_city=true locks Tencent suggestion strictly inside the target city!
+      params.set("region_fix", strictCity ? "1" : "0");
     }
-    if (lat !== null && lng !== null) {
+    // Never pass a user's physical GPS from another city when strictCity is enabled!
+    if (!strictCity && lat !== null && lng !== null) {
       params.set("location", `${lat},${lng}`);
     }
 
@@ -244,10 +247,12 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ ok: false, error: data?.message ?? "POI 搜索失败", status: data?.status }, 502);
     }
 
-    const items = (data.data ?? []).map((p: Record<string, unknown>) => {
+    const rawList = Array.isArray(data.data) ? data.data : [];
+    const mapped = rawList.map((p: Record<string, unknown>) => {
       const loc = (p.location ?? {}) as Record<string, unknown>;
       const pLat = Number(loc.lat ?? 0);
       const pLng = Number(loc.lng ?? 0);
+      const itemCity = normalizeCity(String(p.city ?? region));
       const dist = lat !== null && lng !== null && pLat !== 0
         ? haversineMeters(lat, lng, pLat, pLng)
         : (typeof p._distance === "number" ? Math.round(p._distance) : null);
@@ -255,16 +260,101 @@ Deno.serve(async (req: Request) => {
         id: String(p.id ?? ""),
         title: String(p.title ?? ""),
         address: String(p.address ?? ""),
-        city: normalizeCity(String(p.city ?? region)),
+        city: itemCity,
         district: String(p.district ?? ""),
         category: String(p.category ?? ""),
         lat: pLat,
         lng: pLng,
         distance_meters: dist,
       };
-    }).filter((x: { title: string; lat: number; lng: number }) => x.title && x.lat !== 0 && x.lng !== 0);
+    }).filter((x: { title: string; lat: number; lng: number; city: string }) => {
+      if (!x.title || x.lat === 0 || x.lng === 0) return false;
+      if (strictCity && region && x.city && x.city !== region && !x.city.includes(region) && !region.includes(x.city)) {
+        return false;
+      }
+      return true;
+    });
 
-    return jsonResp({ ok: true, items });
+    return jsonResp({ ok: true, items: mapped, strict_city: strictCity, region });
+  }
+
+  if (action === "city_hot_spots") {
+    const region = normalizeCity(String(body.city ?? body.region ?? "").trim());
+    if (!region) return jsonResp({ ok: false, error: "缺少城市名称 city" }, 400);
+    const category = String(body.category ?? "all").trim().toLowerCase();
+    const limit = Math.min(20, Math.max(4, Number(body.limit ?? 12)));
+    const lat = typeof body.lat === "number" ? body.lat : null;
+    const lng = typeof body.lng === "number" ? body.lng : null;
+
+    const searchQueries: { kw: string; filter: string; tag: string }[] =
+      category === "food"
+        ? [{ kw: "美食街", filter: "category=美食", tag: "地道美食" }]
+        : category === "indoor"
+        ? [{ kw: "博物馆", filter: "category=旅游景点", tag: "室内逛馆" }]
+        : category === "scenic"
+        ? [{ kw: "风景名胜", filter: "category=旅游景点", tag: "必去景点" }]
+        : [
+            { kw: "景点", filter: "category=旅游景点", tag: "必去景点" },
+            { kw: "美食街", filter: "", tag: "人气街区" },
+          ];
+
+    const seen = new Set<string>();
+    const results: Record<string, unknown>[] = [];
+
+    for (const qSpec of searchQueries) {
+      const params = new URLSearchParams({
+        keyword: qSpec.kw,
+        boundary: `region(${region},0)`,
+        page_size: "12",
+        key,
+      });
+      if (qSpec.filter) params.set("filter", qSpec.filter);
+
+      try {
+        const resp = await fetch(`https://apis.map.qq.com/ws/place/v1/search?${params.toString()}`);
+        const data = await resp.json();
+        if (data?.status === 0 && Array.isArray(data.data)) {
+          for (const p of data.data as Record<string, unknown>[]) {
+            const title = String(p.title ?? "").trim();
+            const loc = (p.location ?? {}) as Record<string, unknown>;
+            const pLat = Number(loc.lat ?? 0);
+            const pLng = Number(loc.lng ?? 0);
+            const adInfo = (p.ad_info ?? {}) as Record<string, unknown>;
+            const itemCity = normalizeCity(String(adInfo.city ?? region));
+            if (!title || pLat === 0 || pLng === 0) continue;
+            if (itemCity && itemCity !== region && !itemCity.includes(region) && !region.includes(itemCity)) continue;
+            // Skip parking lots / ticket offices / entrances / toilets
+            if (/(停车场|售票处|游客中心|检票口|出入口|卫生间|公厕|东门|西门|南门|北门|入口|出口)$/.test(title)) continue;
+            const normKey = title.replace(/[\s·\-()（）]/g, "");
+            if (seen.has(normKey)) continue;
+            seen.add(normKey);
+
+            const dist = lat !== null && lng !== null
+              ? haversineMeters(lat, lng, pLat, pLng)
+              : null;
+            const cat = String(p.category ?? qSpec.tag);
+            const district = String(adInfo.district ?? "");
+            results.push({
+              id: String(p.id ?? `hot_${region}_${results.length + 1}`),
+              title,
+              address: String(p.address ?? `${region}${district}`),
+              city: region,
+              district,
+              category: cat.split(":")[0] || qSpec.tag,
+              lat: pLat,
+              lng: pLng,
+              distance_meters: dist,
+            });
+            if (results.length >= limit) break;
+          }
+        }
+      } catch (err) {
+        console.error("city_hot_spots search error:", err);
+      }
+      if (results.length >= limit) break;
+    }
+
+    return jsonResp({ ok: true, city: region, category, items: results.slice(0, limit) });
   }
 
   if (action === "reverse_geocode") {
@@ -320,7 +410,9 @@ Deno.serve(async (req: Request) => {
     for (let i = 0; i < stops.length - 1; i++) {
       const a = stops[i] as Record<string, unknown>;
       const b = stops[i + 1] as Record<string, unknown>;
-      tasks.push(computeSingleRoute(admin, key, Number(a.lat), Number(a.lng), Number(b.lat), Number(b.lng), mode));
+      const rawLegMode = String(b.leg_mode ?? "").trim().toLowerCase();
+      const legMode = rawLegMode === "taxi" ? "driving" : (rawLegMode || mode);
+      tasks.push(computeSingleRoute(admin, key, Number(a.lat), Number(a.lng), Number(b.lat), Number(b.lng), legMode));
     }
     const legs = await Promise.all(tasks);
     const combined: [number, number][] = [];

@@ -82,6 +82,21 @@ data class MapPinItem(
     val badgeNumber: Int? = null
 )
 
+data class MapRouteSegment(
+    val points: List<LatLng>,
+    val color: Int,
+    val width: Float = 12f,
+)
+
+data class MapDayBadge(
+    val dayNumber: Int,
+    val title: String,
+    val subtitle: String,
+    val color: Int,
+    val lat: Double,
+    val lng: Double,
+)
+
 @DrawableRes
 fun coverDrawableForName(name: String): Int = when {
     name.contains("spot_dayanta") || name.contains("大雁塔") -> R.drawable.spot_dayanta
@@ -125,7 +140,12 @@ fun TencentMapComposeView(
     onMyLocationChanged: ((LatLng) -> Unit)? = null,
     drawRoutePolyline: Boolean = false,
     routePolyline: List<LatLng> = emptyList(),
+    routeSegments: List<MapRouteSegment> = emptyList(),
+    dayBadges: List<MapDayBadge> = emptyList(),
+    onDayBadgeClick: (Int) -> Unit = {},
     autoFitBounds: Boolean = true,
+    mapTopPaddingPx: Int = 0,
+    mapBottomPaddingPx: Int = 0,
     defaultCenter: LatLng = LatLng(34.2175, 108.9665),
     defaultZoom: Float = 14.5f,
     interactive: Boolean = true,
@@ -137,6 +157,7 @@ fun TencentMapComposeView(
     val latestOnSelect by rememberUpdatedState(onPinSelected)
     val latestOnMapClick by rememberUpdatedState(onMapClick)
     val latestOnMyLoc by rememberUpdatedState(onMyLocationChanged)
+    val latestOnDayBadgeClick by rememberUpdatedState(onDayBadgeClick)
 
     var loaded by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -172,8 +193,14 @@ fun TencentMapComposeView(
                 isTiltGesturesEnabled = interactive
             }
             aMap.setOnMarkerClickListener { marker ->
-                val id = marker.tag as? String
-                if (id != null) latestOnSelect(id)
+                val tag = marker.tag as? String
+                if (tag != null) {
+                    if (tag.startsWith("day_badge_")) {
+                        tag.removePrefix("day_badge_").toIntOrNull()?.let { latestOnDayBadgeClick(it) }
+                    } else {
+                        latestOnSelect(tag)
+                    }
+                }
                 true
             }
             aMap.setOnMapClickListener {
@@ -221,20 +248,35 @@ fun TencentMapComposeView(
     }
     if (failed) return
     if (loaded) {
-        LaunchedEffect(mapView, pins, selectedPinId, drawRoutePolyline, routePolyline) {
+        LaunchedEffect(mapView, pins, selectedPinId, drawRoutePolyline, routePolyline, routeSegments, dayBadges) {
             guard {
                 val aMap = mapView.map ?: return@guard
                 aMap.clear()
 
-                if (drawRoutePolyline && (routePolyline.size >= 2 || pins.size >= 2)) {
+                if (routeSegments.isNotEmpty()) {
+                    routeSegments.forEach { seg ->
+                        if (seg.points.size >= 2) {
+                            aMap.addPolyline(
+                                PolylineOptions()
+                                    .addAll(seg.points)
+                                    .width(seg.width)
+                                    .color(seg.color)
+                            )
+                        }
+                    }
+                } else if (drawRoutePolyline && (routePolyline.size >= 2 || pins.size >= 2)) {
                     val latLngs =
                         if (routePolyline.size >= 2) routePolyline
                         else pins.map { LatLng(it.lat, it.lng) }
+                    val lineColor =
+                        pins.firstOrNull()?.cardAccentColor?.takeIf {
+                            pins.all { p -> p.cardAccentColor == it }
+                        } ?: 0xFF39806B.toInt()
                     aMap.addPolyline(
                         PolylineOptions()
                             .addAll(latLngs)
                             .width(12f)
-                            .color(0xFF39806B.toInt())
+                            .color(lineColor)
                     )
                 }
 
@@ -244,7 +286,7 @@ fun TencentMapComposeView(
                     val isSelected = pin.id == selectedPinId
                     val (icon, anchorY) = when {
                         pin.imageResId != null || !pin.imageFilePath.isNullOrBlank() -> createSpotCardMarkerIcon(context, pin, isSelected) to 1.0f
-                        pin.badgeNumber != null -> createNumberMarkerIcon(context, pin.badgeNumber, isSelected) to 0.5f
+                        pin.badgeNumber != null -> createNumberMarkerIcon(context, pin.badgeNumber, isSelected, pin.cardAccentColor) to 0.5f
                         else -> createPillMarkerIcon(context, pin.title, isSelected) to 0.5f
                     }
                     val marker = aMap.addMarker(
@@ -256,21 +298,49 @@ fun TencentMapComposeView(
                     )
                     marker?.tag = pin.id
                 }
+
+                // Floating DAY overview km bubbles (exact 圆周旅迹 Screenshots 1 & 2!)
+                dayBadges.forEach { badge ->
+                    val marker = aMap.addMarker(
+                        MarkerOptions()
+                            .position(LatLng(badge.lat, badge.lng))
+                            .icon(createDayOverviewBadgeIcon(context, badge))
+                            .anchor(0.5f, 1.0f)
+                            .zIndex(16f)
+                    )
+                    marker?.tag = "day_badge_${badge.dayNumber}"
+                }
             }
         }
-        LaunchedEffect(mapView, pins, autoFitBounds, drawRoutePolyline) {
+        LaunchedEffect(mapView, mapTopPaddingPx, mapBottomPaddingPx) {
             guard {
                 val aMap = mapView.map ?: return@guard
+                if (mapView.height > 0) {
+                    val safeTop = mapTopPaddingPx.coerceIn(0, (mapView.height * 0.22f).toInt())
+                    val safeBottom = mapBottomPaddingPx.coerceIn(0, (mapView.height * 0.62f).toInt())
+                    aMap.setPadding(0, safeTop, 0, safeBottom)
+                }
+            }
+        }
+        LaunchedEffect(mapView, pins, autoFitBounds, drawRoutePolyline, mapBottomPaddingPx) {
+            guard {
+                val aMap = mapView.map ?: return@guard
+                val safeTop = if (mapView.height > 0) mapTopPaddingPx.coerceIn(0, (mapView.height * 0.22f).toInt()) else 0
+                val safeBottom = if (mapView.height > 0) mapBottomPaddingPx.coerceIn(0, (mapView.height * 0.62f).toInt()) else 0
+                if (mapView.height > 0) {
+                    aMap.setPadding(0, safeTop, 0, safeBottom)
+                }
                 val boundsBuilder = LatLngBounds.Builder()
                 pins.forEach { boundsBuilder.include(LatLng(it.lat, it.lng)) }
                 if (pins.isEmpty()) {
                     aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
                 } else if (drawRoutePolyline || autoFitBounds) {
+                    val visibleH = (mapView.height - safeTop - safeBottom).coerceAtLeast(120)
                     if (pins.distinctBy { it.lat to it.lng }.size == 1) {
                         val only = pins.first()
-                        aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(only.lat, only.lng), 13.5f))
+                        aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(only.lat, only.lng), 13.8f))
                     } else if (mapView.width > 0 && mapView.height > 0) {
-                        val pad = minOf((64 * context.resources.displayMetrics.density).toInt(), mapView.height / 3, mapView.width / 3)
+                        val pad = minOf((48 * context.resources.displayMetrics.density).toInt(), visibleH / 4, mapView.width / 4)
                         aMap.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), pad))
                     } else {
                         val bounds = boundsBuilder.build()
@@ -348,16 +418,16 @@ private fun createSpotCardMarkerIcon(
     selected: Boolean
 ): BitmapDescriptor {
     val d = context.resources.displayMetrics.density
-    val cardW = 92f * d
+    val cardW = 84f * d
     val pad = 4f * d
-    val imgH = 52f * d
-    val footerH = 30f * d
+    val imgH = 46f * d
+    val footerH = 29f * d
     val cardH = pad + imgH + footerH
-    val pointerH = 7f * d
+    val pointerH = 6f * d
     val margin = 5f * d
     val totalW = (cardW + margin * 2).toInt()
     val totalH = (cardH + pointerH + margin * 2).toInt()
-    val corner = 13f * d
+    val corner = 12f * d
 
     val bmp = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
@@ -496,7 +566,12 @@ private fun createSpotCardMarkerIcon(
     return BitmapDescriptorFactory.fromBitmap(bmp)
 }
 
-private fun createNumberMarkerIcon(context: Context, number: Int, selected: Boolean): BitmapDescriptor {
+private fun createNumberMarkerIcon(
+    context: Context,
+    number: Int,
+    selected: Boolean,
+    accentColor: Int = 0xFF39806B.toInt(),
+): BitmapDescriptor {
     val d = context.resources.displayMetrics.density
     val size = (if (selected) 36 else 30) * d
     val bmp = Bitmap.createBitmap(size.toInt(), size.toInt(), Bitmap.Config.ARGB_8888)
@@ -506,16 +581,16 @@ private fun createNumberMarkerIcon(context: Context, number: Int, selected: Bool
     val radius = size / 2f - 2.5f * d
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (selected) 0xFF222536.toInt() else 0xFFFFFFFF.toInt()
+        color = if (selected) accentColor else 0xFFFFFFFF.toInt()
         style = Paint.Style.FILL
     }
     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF39806B.toInt()
+        color = if (selected) 0xFFFFFFFF.toInt() else accentColor
         style = Paint.Style.STROKE
         strokeWidth = 2.5f * d
     }
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (selected) 0xFFFFFFFF.toInt() else 0xFF222536.toInt()
+        color = if (selected) 0xFFFFFFFF.toInt() else accentColor
         textSize = 13f * d
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
@@ -525,6 +600,44 @@ private fun createNumberMarkerIcon(context: Context, number: Int, selected: Bool
     canvas.drawCircle(cx, cy, radius, strokePaint)
     val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
     canvas.drawText("$number", cx, textY, textPaint)
+    return BitmapDescriptorFactory.fromBitmap(bmp)
+}
+
+private fun createDayOverviewBadgeIcon(context: Context, badge: MapDayBadge): BitmapDescriptor {
+    val d = context.resources.displayMetrics.density
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = 11.5f * d
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xF2FFFFFF.toInt()
+        textSize = 9.5f * d
+        typeface = Typeface.DEFAULT
+        textAlign = Paint.Align.CENTER
+    }
+    val textW = maxOf(titlePaint.measureText(badge.title), subPaint.measureText(badge.subtitle))
+    val w = (textW + 22f * d).toInt().coerceAtLeast((64f * d).toInt())
+    val h = (38f * d).toInt()
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val rect = RectF(2f * d, 2f * d, w - 2f * d, h - 2f * d)
+    val corner = 12f * d
+
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = badge.color
+        style = Paint.Style.FILL
+    }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.8f * d
+    }
+    canvas.drawRoundRect(rect, corner, corner, fillPaint)
+    canvas.drawRoundRect(rect, corner, corner, borderPaint)
+    canvas.drawText(badge.title, w / 2f, 15.5f * d, titlePaint)
+    canvas.drawText(badge.subtitle, w / 2f, 28.5f * d, subPaint)
     return BitmapDescriptorFactory.fromBitmap(bmp)
 }
 

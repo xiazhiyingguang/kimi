@@ -87,43 +87,256 @@ fun Profile(s: Studio) {
             }
         }
         when (s.asset) {
-            0 ->
+            0 -> {
+                var showImportCode by remember { mutableStateOf(false) }
+                var checklistPlanId by remember { mutableStateOf<String?>(null) }
+                var budgetPlanId by remember { mutableStateOf<String?>(null) }
+                var sharePlanId by remember { mutableStateOf<String?>(null) }
+
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    itemsIndexed(d.plans) { i, plan ->
-                        val stops = plan.resolvedStops()
-                        val coverRes =
-                            if (plan.title == "西安 · 追着晚霞逛长安") R.drawable.xian_sunset
-                            else drawableForKey(plan.coverKey.ifBlank { stops.firstOrNull()?.coverKey ?: "art_xian" })
-                        Box(
-                            Modifier.fillMaxWidth().height(175.dp).clip(Round).clickable {
-                                s.plan = i
-                                s.open("行程详情")
-                            }
+                    item(key = "create_plan_cta") {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Photo(
-                                coverRes,
-                                Modifier.fillMaxSize(),
-                            )
-                            Column(
-                                Modifier.fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Transparent, Ink.copy(.82f))
-                                        )
-                                    )
-                                    .padding(18.dp)
+                            Action(
+                                "＋ 新建出行计划",
+                                Modifier.weight(1.35f),
+                                Pine,
                             ) {
-                                Tag(plan.status, if (plan.status == "已完成") Fog else Lime, Ink)
-                                Spacer(Modifier.weight(1f))
-                                Label(plan.title, 21, Color.White, true, lines = 1)
-                                Label("${plan.dates}   ·   ${stops.size} 个地点", 13, Color.White)
+                                s.draftStop = null
+                                s.draftEntry = null
+                                s.draftCity = s.detectedCity.ifBlank { "西安" }
+                                s.open("创建计划")
+                            }
+                            Action(
+                                "使用口令",
+                                Modifier.weight(0.85f),
+                                Mint,
+                            ) {
+                                showImportCode = true
                             }
                         }
                     }
+                    if (d.plans.isEmpty()) {
+                        item {
+                            Label("还没有出行计划，点击上方按钮 30 秒生成专属路线～", 14, Gray)
+                        }
+                    }
+                    itemsIndexed(d.plans, key = { idx, p -> p.id.ifBlank { "plan_$idx" } }) { i, plan ->
+                        var confirmDel by remember(plan.id) { mutableStateOf(false) }
+                        val stops = plan.resolvedStops()
+                        val emptyDays = remember(plan) { plan.emptyDayNumbers() }
+                        val countdown = remember(plan) { plan.countdownBadge() }
+                        val totalDays = plan.days.coerceAtLeast(1)
+                        val nights = (totalDays - 1).coerceAtLeast(0)
+                        val totalBooked = remember(stops) { stops.count { it.booked } }
+                        val coverRes =
+                            if (plan.title == "西安 · 追着晚霞逛长安") R.drawable.xian_sunset
+                            else drawableForKey(plan.coverKey.ifBlank { stops.firstOrNull()?.coverKey ?: "art_xian" })
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color.White)
+                                .border(1.dp, Hairline, RoundedCornerShape(20.dp))
+                                .clickable {
+                                    s.plan = i
+                                    s.open("行程详情")
+                                }
+                        ) {
+                            Box(Modifier.fillMaxWidth().height(168.dp)) {
+                                Photo(coverRes, Modifier.fillMaxSize())
+                                Column(
+                                    Modifier.fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Ink.copy(.82f))
+                                            )
+                                        )
+                                        .padding(16.dp)
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (countdown != null) {
+                                                Tag(countdown, Color.White.copy(.94f), Pine)
+                                            }
+                                            Tag(
+                                                plan.status,
+                                                if (plan.status == "已完成") Fog else Lime,
+                                                Ink,
+                                            )
+                                            Tag("${totalDays}天${nights}晚", Color.White.copy(.9f), Ink)
+                                        }
+                                        Box(
+                                            Modifier.size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Ink.copy(.48f))
+                                                .clickable { confirmDel = true },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                "删除计划",
+                                                Modifier.size(18.dp),
+                                                Color.White,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    Label(plan.title, 20, Color.White, true, lines = 1)
+                                    val meta =
+                                        buildString {
+                                            append("${plan.dates}  ·  ${stops.size} 个地点")
+                                            if (totalBooked > 0) append("  ·  已约 $totalBooked 站")
+                                        }
+                                    Label(meta, 12, Color.White.copy(.92f), lines = 1)
+                                }
+                            }
+                            // Quick tools bar on every Plan card (exact Screenshot 1: 行李清单 + 账本 + 口令分享!)
+                            val checklist = remember(plan) { plan.resolvedChecklist() }
+                            val doneChk = checklist.count { it.checked }
+                            val planTotalCost = remember(stops) { stops.sumOf { it.costCny } }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(Color.White)
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    Modifier.clip(CircleShape)
+                                        .background(Wash)
+                                        .clickable { checklistPlanId = plan.id }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Luggage, null, Modifier.size(14.dp), Pine)
+                                    Label("行李清单 $doneChk/${checklist.size}", 12, Ink, true)
+                                }
+                                Row(
+                                    Modifier.clip(CircleShape)
+                                        .background(Wash)
+                                        .clickable { budgetPlanId = plan.id }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.AccountBalanceWallet, null, Modifier.size(14.dp), Pine)
+                                    Label(if (planTotalCost > 0) "账本 ¥$planTotalCost" else "账本", 12, Ink, true)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    Modifier.clip(CircleShape)
+                                        .background(Mint)
+                                        .clickable { sharePlanId = plan.id }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Share, null, Modifier.size(13.dp), Pine)
+                                    Label("口令", 12, Pine, true)
+                                }
+                            }
+                            if (emptyDays.isNotEmpty()) {
+                                val emptyLabel =
+                                    emptyDays.take(3).joinToString("、") { "第 $it 天" } +
+                                        if (emptyDays.size > 3) " 等 ${emptyDays.size} 天" else ""
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .background(Wash.copy(.75f))
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.CalendarToday, null, Modifier.size(16.dp), Pine)
+                                    Label(
+                                        "${emptyLabel}还没有安排，点此去添加地点",
+                                        12,
+                                        Ink,
+                                        true,
+                                        Modifier.weight(1f),
+                                        1,
+                                    )
+                                    Icon(Icons.Rounded.ChevronRight, null, Modifier.size(16.dp), Gray)
+                                }
+                            }
+                        }
+                        if (confirmDel) {
+                            AlertDialog(
+                                onDismissRequest = { confirmDel = false },
+                                title = { Text("删除行程计划？") },
+                                text = { Text("将删除「${plan.title}」并同步从云端移除。") },
+                                confirmButton = {
+                                    TextButton({
+                                        confirmDel = false
+                                        s.deletePlan(plan)
+                                    }) { Text("删除", color = Red) }
+                                },
+                                dismissButton = {
+                                    TextButton({ confirmDel = false }) { Text("取消") }
+                                },
+                            )
+                        }
+                    }
                 }
+                if (showImportCode) {
+                    ImportPlanCodeDialog(
+                        onDismiss = { showImportCode = false },
+                        onImportPlan = { imported ->
+                            s.savePlanToCloud(imported)
+                            val newIdx = s.data.plans.indexOfFirst { it.id == imported.id }
+                            if (newIdx >= 0) s.plan = newIdx
+                            s.hint("已通过口令导入「${imported.title}」")
+                            s.open("行程详情")
+                        },
+                    )
+                }
+                checklistPlanId?.let { pid ->
+                    val targetPlan = d.plans.firstOrNull { it.id == pid }
+                    if (targetPlan != null) {
+                        PackingChecklistSheet(
+                            plan = targetPlan,
+                            onDismiss = { checklistPlanId = null },
+                            onUpdateChecklist = { nextList ->
+                                s.savePlanToCloud(targetPlan.withChecklist(nextList))
+                            },
+                        )
+                    } else checklistPlanId = null
+                }
+                budgetPlanId?.let { pid ->
+                    val targetIdx = d.plans.indexOfFirst { it.id == pid }
+                    val targetPlan = d.plans.getOrNull(targetIdx)
+                    if (targetPlan != null) {
+                        TripBudgetSheet(
+                            plan = targetPlan,
+                            onDismiss = { budgetPlanId = null },
+                            onEditStopCost = { _, _ ->
+                                budgetPlanId = null
+                                s.plan = targetIdx
+                                s.open("行程详情")
+                            },
+                        )
+                    } else budgetPlanId = null
+                }
+                sharePlanId?.let { pid ->
+                    val targetPlan = d.plans.firstOrNull { it.id == pid }
+                    if (targetPlan != null) {
+                        SharePlanCodeDialog(
+                            plan = targetPlan,
+                            onDismiss = { sharePlanId = null },
+                            onCopied = { s.hint("已复制「${targetPlan.title}」行程口令") },
+                        )
+                    } else sharePlanId = null
+                }
+            }
             1 -> {
                 Box(Modifier.padding(start = 14.dp)) {
                     Choices(listOf("全部", "已公开到探索", "仅自己可见"), filter) { filter = it }

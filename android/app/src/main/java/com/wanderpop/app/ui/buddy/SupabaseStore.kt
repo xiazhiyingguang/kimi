@@ -11,6 +11,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -150,6 +151,13 @@ data class PlanStop(
     @SerialName("is_indoor") val isIndoor: Boolean = false,
     @SerialName("is_meal") val isMeal: Boolean = false,
     val tip: String = "",
+    @SerialName("source_excerpt") val sourceExcerpt: String = "",
+    @SerialName("leg_mode") val legMode: String = "",
+    @SerialName("user_note") val userNote: String = "",
+    @SerialName("cost_cny") val costCny: Int = 0,
+    @SerialName("booked") val booked: Boolean = false,
+    @SerialName("stop_kind") val stopKind: String = "",
+    @SerialName("trip_settings") val tripSettings: TripSettings? = null,
 )
 
 @Serializable
@@ -163,11 +171,32 @@ data class PlannerStopDto(
     @SerialName("start_time") val startTime: String = "",
     @SerialName("end_time") val endTime: String = "",
     @SerialName("duration_min") val durationMin: Int = 75,
-    @SerialName("is_indoor") val isIndoor: Boolean = false,
-    @SerialName("is_meal") val isMeal: Boolean = false,
+    @SerialName("is_indoor") val isIndoor: Boolean? = null,
+    @SerialName("is_meal") val isMeal: Boolean? = null,
     val intensity: Int = 1,
     @SerialName("queue_min") val queueMin: Int = 10,
     val tip: String = "",
+    @SerialName("source_excerpt") val sourceExcerpt: String = "",
+)
+
+@Serializable
+data class IntercityTransferDto(
+    @SerialName("from_city") val fromCity: String = "",
+    @SerialName("to_city") val toCity: String = "",
+    @SerialName("mode_label") val modeLabel: String = "城际高铁/快线",
+    @SerialName("distance_km") val distanceKm: Int = 0,
+    @SerialName("duration_min") val durationMin: Int = 45,
+)
+
+@Serializable
+data class ObjectiveBreakdownDto(
+    @SerialName("total_travel_min") val totalTravelMin: Int = 0,
+    @SerialName("estimated_steps_per_day") val estimatedStepsPerDay: Int = 0,
+    @SerialName("estimated_cost_per_day_cny") val estimatedCostPerDayCny: Int = 0,
+    @SerialName("indoor_ratio_pct") val indoorRatioPct: Int = 0,
+    @SerialName("meal_days_covered") val mealDaysCovered: String = "",
+    @SerialName("closed_risks_checked") val closedRisksChecked: Int = 0,
+    @SerialName("budget_status") val budgetStatus: String = "",
 )
 
 @Serializable
@@ -176,6 +205,8 @@ data class PlannerDayDto(
     val weekday: Int = 0,
     @SerialName("weekday_label") val weekdayLabel: String = "",
     @SerialName("travel_min") val travelMin: Int = 0,
+    @SerialName("hotel_name") val hotelName: String = "",
+    @SerialName("intercity_transfer") val intercityTransfer: IntercityTransferDto? = null,
     val stops: List<PlannerStopDto> = emptyList(),
 )
 
@@ -227,6 +258,9 @@ data class PlannerGenerateResp(
     @SerialName("applied_flags") val appliedFlags: List<String> = emptyList(),
     @SerialName("travel_mode") val travelMode: String = "walking",
     @SerialName("days_plan") val daysPlan: List<PlannerDayDto> = emptyList(),
+    @SerialName("unscheduled_stops") val unscheduledStops: List<PlannerStopDto> = emptyList(),
+    @SerialName("objective_breakdown") val objectiveBreakdown: ObjectiveBreakdownDto? = null,
+    @SerialName("verified_sources") val verifiedSources: List<String> = emptyList(),
     val audit: PlannerAudit? = null,
     val error: String = "",
 )
@@ -258,12 +292,28 @@ data class PlannerRepairResp(
 @Serializable
 private data class PlannerGenerateReq(
     val action: String = "generate",
+    @SerialName("start_weekday") val startWeekday: Int?,
     val city: String,
     val days: Int,
     @SerialName("candidate_stops") val candidateStops: List<PlannerStopDto>,
     val flags: Map<String, Boolean>,
     @SerialName("travel_mode") val travelMode: String,
     @SerialName("auto_fill") val autoFill: Boolean = true,
+    @SerialName("ensure_meals") val ensureMeals: Boolean = false,
+    @SerialName("allow_multi_city") val allowMultiCity: Boolean = false,
+    @SerialName("hotel_anchor") val hotelAnchor: PlannerStopDto? = null,
+    @SerialName("day_hotels") val dayHotels: Map<String, PlannerStopDto> = emptyMap(),
+    @SerialName("first_day_start") val firstDayStart: String? = null,
+    @SerialName("last_day_end") val lastDayEnd: String? = null,
+    @SerialName("daily_budget_cny") val dailyBudgetCny: Int = 0,
+    @SerialName("companion_type") val companionType: String = "solo",
+    val stream: Boolean = false,
+)
+
+@Serializable
+data class SseStepPayload(
+    val step: Int = 0,
+    val text: String = "",
 )
 
 @Serializable
@@ -305,6 +355,7 @@ private data class AiChatReq(
     @SerialName("conversation_id") val conversationId: String,
     @SerialName("user_text") val userText: String,
     val stream: Boolean = true,
+    @SerialName("active_plan_id") val activePlanId: String = "",
 )
 
 @Serializable
@@ -338,8 +389,86 @@ data class AiGuideParseResp(
     @SerialName("suggested_days") val suggestedDays: Int = 1,
     val summary: String = "",
     @SerialName("ai_warnings") val aiWarnings: List<String> = emptyList(),
+    @SerialName("crawled_url") val crawledUrl: String = "",
+    @SerialName("crawled_title") val crawledTitle: String = "",
+    @SerialName("crawl_note") val crawlNote: String = "",
     @SerialName("days_plan") val daysPlan: List<PlannerDayDto> = emptyList(),
     val stops: List<PlanStop> = emptyList(),
+    val error: String = "",
+)
+
+@Serializable
+data class NlHistoryMsg(
+    val role: String,
+    val content: String,
+)
+
+@Serializable
+private data class AiNlDraftReq(
+    val action: String = "nl_draft",
+    val prompt: String,
+    @SerialName("city_hint") val cityHint: String = "",
+    val answers: Map<String, String> = emptyMap(),
+    val history: List<NlHistoryMsg> = emptyList(),
+    val stream: Boolean = false,
+)
+
+@Serializable
+data class AiClarification(
+    val id: String = "",
+    val question: String = "",
+    val options: List<String> = emptyList(),
+    @SerialName("default_index") val defaultIndex: Int = 0,
+)
+
+@Serializable
+data class AiNlDraftResp(
+    val ok: Boolean = false,
+    val model: String = "deepseek-chat",
+    @SerialName("elapsed_ms") val elapsedMs: Int = 0,
+    val city: String = "西安",
+    val days: Int = 2,
+    val pace: Int = 1,
+    val mode: String = "transit",
+    val theme: String = "不限",
+    @SerialName("companion_type") val companionType: String = "solo",
+    @SerialName("daily_budget_cny") val dailyBudgetCny: Int = 0,
+    @SerialName("late_start") val lateStart: Boolean = false,
+    @SerialName("avoid_queues") val avoidQueues: Boolean = false,
+    @SerialName("arrival_slot") val arrivalSlot: String = "morning",
+    @SerialName("departure_slot") val departureSlot: String = "evening",
+    @SerialName("arrival_time") val arrivalTime: String = "",
+    @SerialName("departure_time") val departureTime: String = "",
+    @SerialName("allow_multi_city") val allowMultiCity: Boolean = false,
+    @SerialName("hotel_anchor") val hotelAnchor: PlanStop? = null,
+    @SerialName("suggested_title") val suggestedTitle: String = "",
+    val summary: String = "",
+    @SerialName("reasoning_steps") val reasoningSteps: List<String> = emptyList(),
+    val clarifications: List<AiClarification> = emptyList(),
+    val stops: List<PlanStop> = emptyList(),
+    val error: String = "",
+)
+
+@Serializable
+private data class AiBookingParseReq(
+    val action: String = "parse_booking",
+    val text: String,
+    @SerialName("city_hint") val cityHint: String = "",
+)
+
+@Serializable
+data class AiBookingParseResp(
+    val ok: Boolean = false,
+    @SerialName("booking_type") val bookingType: String = "mixed",
+    val city: String = "",
+    @SerialName("departure_date") val departureDate: String = "",
+    @SerialName("return_date") val returnDate: String = "",
+    @SerialName("arrival_time") val arrivalTime: String = "",
+    @SerialName("departure_time") val departureTime: String = "",
+    @SerialName("hotel_name") val hotelName: String = "",
+    @SerialName("station_name") val stationName: String = "",
+    @SerialName("hotel_anchor") val hotelAnchor: PlanStop? = null,
+    val summary: String = "",
     val error: String = "",
 )
 
@@ -347,6 +476,7 @@ data class AiGuideParseResp(
 private data class AiVisitGenReq(
     val action: String = "visit_generate",
     val intent: String,
+    @SerialName("plan_id") val planId: String? = null,
 )
 
 @Serializable
@@ -378,6 +508,17 @@ private data class LbsPoiSearchRequest(
     val action: String = "poi_search",
     val keyword: String,
     val city: String = "",
+    @SerialName("strict_city") val strictCity: Boolean = true,
+    val lat: Double? = null,
+    val lng: Double? = null,
+)
+
+@Serializable
+private data class LbsCityHotSpotsRequest(
+    val action: String = "city_hot_spots",
+    val city: String,
+    val category: String = "all",
+    val limit: Int = 12,
     val lat: Double? = null,
     val lng: Double? = null,
 )
@@ -401,6 +542,7 @@ private data class LbsStopCoord(
     val lat: Double,
     val lng: Double,
     val name: String = "",
+    @SerialName("leg_mode") val legMode: String = "",
 )
 
 @Serializable
@@ -408,6 +550,16 @@ private data class LbsBatchRouteRequest(
     val action: String = "batch_route",
     val mode: String,
     val stops: List<LbsStopCoord>,
+)
+
+@Serializable
+private data class LbsSingleRouteRequest(
+    val action: String = "route",
+    val mode: String,
+    @SerialName("origin_lat") val originLat: Double,
+    @SerialName("origin_lng") val originLng: Double,
+    @SerialName("dest_lat") val destLat: Double,
+    @SerialName("dest_lng") val destLng: Double,
 )
 
 @Serializable
@@ -516,6 +668,30 @@ private data class SocialConvResp(
 )
 
 @Serializable
+data class VisitDimension(val label: String, val points: Int, val max: Int, val detail: String)
+
+@Serializable
+data class VisitRound(val round: String, val visitor: String, val host: String)
+
+@Serializable
+data class Icebreaker(
+    @SerialName("common_points") val commonPoints: List<String> = emptyList(),
+    @SerialName("suggested_place") val suggestedPlace: String = "",
+    @SerialName("place_ref") val placeRef: String? = null,
+    val openers: List<String> = emptyList(),
+)
+
+@Serializable
+private data class SocialVisitReq(
+    val action: String,
+    @SerialName("card_id") val cardId: String? = null,
+    @SerialName("conversation_id") val conversationId: String? = null,
+)
+
+@Serializable
+private data class IncomingVisitsResp(val cards: List<SupaVisitCard> = emptyList())
+
+@Serializable
 data class SupaVisitCard(
     val id: String,
     @SerialName("owner_user_id") val ownerUserId: String,
@@ -533,6 +709,16 @@ data class SupaVisitCard(
     @SerialName("spot_place") val spotPlace: String = "",
     @SerialName("spot_cover_key") val spotCoverKey: String = "art_xian",
     val status: String = "pending",
+    @SerialName("match_dimensions") val matchDimensions: List<VisitDimension> = emptyList(),
+    val dialogue: List<VisitRound> = emptyList(),
+    val recommendation: String = "",
+    val intent: String = "",
+    @SerialName("bound_plan_id") val boundPlanId: String? = null,
+    @SerialName("visitor_nickname") val visitorNickname: String = "",
+    @SerialName("visitor_pet_name") val visitorPetName: String = "",
+    @SerialName("target_avatar_url") val targetAvatarUrl: String = "",
+    @SerialName("spot_post_id") val spotPostId: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
 )
 
 @Serializable
@@ -549,6 +735,7 @@ data class SupaConversation(
     @SerialName("unread_count") val unreadCount: Int = 0,
     @SerialName("last_message_preview") val lastMessagePreview: String = "",
     @SerialName("last_message_at") val lastMessageAt: String = "",
+    val icebreaker: Icebreaker? = null,
 )
 
 @Serializable
@@ -1216,6 +1403,9 @@ object SupabaseStore {
             "resolution=merge-duplicates,return=minimal",
         )
 
+    suspend fun deletePlan(planId: String): Boolean =
+        delete("travel_plans?id=eq.${enc(planId)}")
+
     suspend fun insertMemo(memo: SupaMemo): Boolean =
         postJson(
             "user_memos?on_conflict=id",
@@ -1304,18 +1494,77 @@ object SupabaseStore {
             }
         }
 
+    private val hotSpotsCache = mutableMapOf<String, List<LbsPoi>>()
+
     suspend fun searchPois(
         keyword: String,
         city: String = "",
         lat: Double? = null,
         lng: Double? = null,
-    ): Result<List<LbsPoi>> = runCatching {
-        if (keyword.isBlank()) return@runCatching emptyList()
-        val raw = callLbsEdge(json.encodeToString(LbsPoiSearchRequest(keyword = keyword.trim(), city = city.trim(), lat = lat, lng = lng)))
-        val parsed = json.decodeFromString<LbsPoiSearchResponse>(raw)
-        if (!parsed.ok && parsed.error.isNotBlank()) error(parsed.error)
-        parsed.items
-    }
+        strictCity: Boolean = city.isNotBlank(),
+    ): Result<List<LbsPoi>> =
+        try {
+            if (keyword.isBlank()) Result.success(emptyList())
+            else {
+                val raw =
+                    callLbsEdge(
+                        json.encodeToString(
+                            LbsPoiSearchRequest(
+                                keyword = keyword.trim(),
+                                city = city.trim(),
+                                strictCity = strictCity,
+                                lat = lat,
+                                lng = lng,
+                            )
+                        )
+                    )
+                val parsed = json.decodeFromString<LbsPoiSearchResponse>(raw)
+                if (!parsed.ok && parsed.error.isNotBlank()) Result.failure(IllegalStateException(parsed.error))
+                else Result.success(parsed.items)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+    suspend fun fetchCityHotSpots(
+        city: String,
+        category: String = "all",
+        limit: Int = 12,
+        lat: Double? = null,
+        lng: Double? = null,
+    ): Result<List<LbsPoi>> =
+        try {
+            val cleanCity = city.cityName()
+            if (cleanCity.isBlank()) Result.success(emptyList())
+            else {
+                val cacheKey = "$cleanCity|$category|$limit"
+                hotSpotsCache[cacheKey]?.let { return Result.success(it) }
+                val raw =
+                    callLbsEdge(
+                        json.encodeToString(
+                            LbsCityHotSpotsRequest(
+                                city = cleanCity,
+                                category = category,
+                                limit = limit,
+                                lat = lat,
+                                lng = lng,
+                            )
+                        )
+                    )
+                val parsed = json.decodeFromString<LbsPoiSearchResponse>(raw)
+                if (!parsed.ok && parsed.error.isNotBlank()) Result.failure(IllegalStateException(parsed.error))
+                else {
+                    if (parsed.items.isNotEmpty()) hotSpotsCache[cacheKey] = parsed.items
+                    Result.success(parsed.items)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
 
     suspend fun reverseGeocode(lat: Double, lng: Double): Result<LbsGeoResult> = runCatching {
         val raw = callLbsEdge(json.encodeToString(LbsReverseGeoRequest(lat = lat, lng = lng)))
@@ -1331,12 +1580,32 @@ object SupabaseStore {
                 json.encodeToString(
                     LbsBatchRouteRequest(
                         mode = mode,
-                        stops = stops.map { LbsStopCoord(it.lat, it.lng, it.name) },
+                        stops = stops.map { LbsStopCoord(it.lat, it.lng, it.name, it.legMode) },
                     )
                 )
             val raw = callLbsEdge(reqBody)
             json.decodeFromString<LbsBatchRoute>(raw)
         }
+
+    suspend fun computeSingleLegRoute(
+        origin: PlanStop,
+        dest: PlanStop,
+        mode: String,
+    ): Result<LbsRouteLeg> = runCatching {
+        val apiMode = if (mode == "taxi") "driving" else mode
+        val reqBody =
+            json.encodeToString(
+                LbsSingleRouteRequest(
+                    mode = apiMode,
+                    originLat = origin.lat,
+                    originLng = origin.lng,
+                    destLat = dest.lat,
+                    destLng = dest.lng,
+                )
+            )
+        val raw = callLbsEdge(reqBody)
+        json.decodeFromString<LbsRouteLeg>(raw)
+    }
 
     // M4 Social, Comments, Follows & Group Management
     private suspend fun callSocialEdge(payload: String): String =
@@ -1363,7 +1632,7 @@ object SupabaseStore {
             }
             resp.use { r ->
                 val raw = r.body?.string().orEmpty()
-                if (!r.isSuccessful) error("社交服务请求失败 (HTTP ${r.code})")
+                if (!r.isSuccessful) error(runCatching { json.decodeFromString<SocialConvResp>(raw).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: "社交服务请求失败 (HTTP ${r.code})")
                 raw
             }
         }
@@ -1408,6 +1677,23 @@ object SupabaseStore {
             true
         }
 
+    suspend fun fetchIncomingVisits(): Result<List<SupaVisitCard>> = runCatching {
+        val raw = callSocialEdge(json.encodeToString(SocialVisitReq("incoming_visits")))
+        json.decodeFromString<IncomingVisitsResp>(raw).cards
+    }
+
+    suspend fun startVisitTrial(cardId: String): Result<SupaConversation> = runCatching {
+        val raw = callSocialEdge(json.encodeToString(SocialVisitReq("start_trial", cardId = cardId)))
+        val response = json.decodeFromString<SocialConvResp>(raw)
+        response.conversation ?: error(response.error.ifBlank { "试聊创建失败" })
+    }
+
+    suspend fun unlockTrial(conversationId: String): Result<SupaConversation> = runCatching {
+        val raw = callSocialEdge(json.encodeToString(SocialVisitReq("unlock_trial", conversationId = conversationId)))
+        val response = json.decodeFromString<SocialConvResp>(raw)
+        response.conversation ?: error(response.error.ifBlank { "真人聊天解锁失败" })
+    }
+
     suspend fun startDirectChat(peerUserId: String): Result<SupaConversation> = runCatching {
         val raw = callSocialEdge(json.encodeToString(SocialStartDirectReq(peerUserId = peerUserId)))
         val parsed = json.decodeFromString<SocialConvResp>(raw)
@@ -1442,6 +1728,9 @@ object SupabaseStore {
 
     suspend fun deleteComment(commentId: String): Boolean =
         delete("post_comments?id=eq.${enc(commentId)}")
+
+    suspend fun deletePost(postId: String): Boolean =
+        delete("explore_posts?id=eq.${enc(postId)}")
 
     suspend fun setFollow(followeeId: String, follow: Boolean): Boolean {
         val uid = currentUserId
@@ -1494,41 +1783,132 @@ object SupabaseStore {
         flags: Map<String, Boolean>,
         travelMode: String,
         autoFill: Boolean = true,
-    ): Result<PlannerGenerateResp> = runCatching {
-        val dtoStops =
-            candidateStops.map {
-                PlannerStopDto(
-                    name = it.name,
-                    city = it.city,
-                    address = it.address,
-                    lat = it.lat,
-                    lng = it.lng,
-                    coverKey = it.coverKey,
-                    startTime = it.startTime,
-                    endTime = it.endTime,
-                    durationMin = it.durationMin,
-                    isIndoor = it.isIndoor,
-                    isMeal = it.isMeal,
-                    tip = it.tip,
-                )
-            }
-        val raw =
-            callPlannerEdge(
-                json.encodeToString(
-                    PlannerGenerateReq(
+        startWeekday: Int? = null,
+        ensureMeals: Boolean = false,
+        allowMultiCity: Boolean = false,
+        hotelAnchor: PlanStop? = null,
+        dayHotels: Map<Int, PlanStop> = emptyMap(),
+        firstDayStart: String? = null,
+        lastDayEnd: String? = null,
+        dailyBudgetCny: Int = 0,
+        companionType: String = "solo",
+        onStep: ((Int, String) -> Unit)? = null,
+    ): Result<PlannerGenerateResp> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isConfigured || !isAuthenticated) error("请先登录后使用智能排程引擎")
+                ensureFreshToken()
+                val dtoStops =
+                    candidateStops.map {
+                        PlannerStopDto(
+                            name = it.name,
+                            city = it.city,
+                            address = it.address,
+                            lat = it.lat,
+                            lng = it.lng,
+                            coverKey = it.coverKey,
+                            startTime = it.startTime,
+                            endTime = it.endTime,
+                            durationMin = it.durationMin,
+                            isIndoor = it.isIndoor.takeIf { known -> known },
+                            isMeal = it.isMeal.takeIf { known -> known },
+                            tip = it.tip,
+                        )
+                    }
+                fun PlanStop.toAnchorDto() =
+                    PlannerStopDto(
+                        name = name,
                         city = city,
-                        days = days,
-                        candidateStops = dtoStops,
-                        flags = flags,
-                        travelMode = travelMode,
-                        autoFill = autoFill,
+                        address = address,
+                        lat = lat,
+                        lng = lng,
+                        coverKey = coverKey,
                     )
-                )
-            )
-        val parsed = json.decodeFromString<PlannerGenerateResp>(raw)
-        if (!parsed.ok) error(parsed.error.ifBlank { "智能排程失败" })
-        parsed
-    }
+                val wantStream = onStep != null
+                val payload =
+                    json.encodeToString(
+                        PlannerGenerateReq(
+                            city = city,
+                            days = days,
+                            candidateStops = dtoStops,
+                            flags = flags,
+                            travelMode = travelMode,
+                            autoFill = autoFill,
+                            startWeekday = startWeekday,
+                            ensureMeals = ensureMeals,
+                            allowMultiCity = allowMultiCity,
+                            hotelAnchor = hotelAnchor?.toAnchorDto(),
+                            dayHotels = dayHotels.mapKeys { it.key.toString() }.mapValues { it.value.toAnchorDto() },
+                            firstDayStart = firstDayStart,
+                            lastDayEnd = lastDayEnd,
+                            dailyBudgetCny = dailyBudgetCny,
+                            companionType = companionType,
+                            stream = wantStream,
+                        )
+                    )
+                if (!wantStream) {
+                    val raw = callPlannerEdge(payload)
+                    val parsed = json.decodeFromString<PlannerGenerateResp>(raw)
+                    if (!parsed.ok) error(parsed.error.ifBlank { "智能排程失败" })
+                    return@runCatching parsed
+                }
+                val req =
+                    Request.Builder()
+                        .url(funcUrl("planner-engine"))
+                        .header("apikey", BuildConfig.SUPABASE_PUBLISHABLE_KEY)
+                        .header("Authorization", "Bearer ${session.accessToken}")
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "text/event-stream")
+                        .post(payload.toRequestBody(jsonMedia))
+                        .build()
+                var resp = httpClient.newCall(req).execute()
+                if (resp.code == 401 && session.refreshToken.isNotBlank()) {
+                    resp.close()
+                    if (refreshSession().isSuccess) {
+                        resp =
+                            httpClient.newCall(
+                                req.newBuilder().header("Authorization", "Bearer ${session.accessToken}").build()
+                            ).execute()
+                    }
+                }
+                resp.use { r ->
+                    if (!r.isSuccessful) error("排程引擎请求失败 (HTTP ${r.code})")
+                    val ct = r.header("Content-Type").orEmpty()
+                    if (!ct.contains("text/event-stream")) {
+                        val raw = r.body?.string().orEmpty()
+                        val parsed = json.decodeFromString<PlannerGenerateResp>(raw)
+                        if (!parsed.ok) error(parsed.error.ifBlank { "智能排程失败" })
+                        return@runCatching parsed
+                    }
+                    val reader = r.body?.charStream()?.buffered() ?: error("排程流为空")
+                    var currentEvent = ""
+                    var finalResp: PlannerGenerateResp? = null
+                    var errMsg = ""
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        when {
+                            line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
+                            line.startsWith("data:") -> {
+                                val dataStr = line.removePrefix("data:").trim()
+                                when (currentEvent) {
+                                    "step" -> {
+                                        val st = runCatching { json.decodeFromString<SseStepPayload>(dataStr) }.getOrNull()
+                                        if (st != null && st.text.isNotBlank()) onStep?.invoke(st.step, st.text)
+                                    }
+                                    "result" -> {
+                                        finalResp = json.decodeFromString<PlannerGenerateResp>(dataStr)
+                                    }
+                                    "error" -> errMsg = dataStr
+                                }
+                            }
+                        }
+                    }
+                    val parsed = finalResp ?: error(errMsg.ifBlank { "智能排程未返回结果" })
+                    if (!parsed.ok) error(parsed.error.ifBlank { "智能排程失败" })
+                    parsed
+                }
+            }
+        }
 
     suspend fun auditPlan(
         daysPlan: List<PlannerDayDto>,
@@ -1597,7 +1977,7 @@ object SupabaseStore {
     private val aiHttpClient: OkHttpClient =
         httpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(150, TimeUnit.SECONDS)
             .writeTimeout(25, TimeUnit.SECONDS)
             .build()
 
@@ -1625,7 +2005,7 @@ object SupabaseStore {
             }
             resp.use { r ->
                 val raw = r.body?.string().orEmpty()
-                if (!r.isSuccessful) error("DeepSeek AI 请求失败 (HTTP ${r.code})")
+                if (!r.isSuccessful) error(runCatching { json.decodeFromString<AiVisitGenResp>(raw).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: "DeepSeek AI 请求失败 (HTTP ${r.code})")
                 raw
             }
         }
@@ -1633,6 +2013,7 @@ object SupabaseStore {
     suspend fun streamAiChat(
         conversationId: String,
         userText: String,
+        activePlanId: String = "",
         onDelta: (String) -> Unit,
     ): Result<AiChatResp> =
         withContext(Dispatchers.IO) {
@@ -1645,6 +2026,7 @@ object SupabaseStore {
                             conversationId = conversationId,
                             userText = userText,
                             stream = true,
+                            activePlanId = activePlanId,
                         )
                     )
                 val req =
@@ -1732,8 +2114,104 @@ object SupabaseStore {
             parsed
         }
 
-    suspend fun generateVisitCard(intent: String): Result<AiVisitGenResp> = runCatching {
-        val raw = callAiEdge(json.encodeToString(AiVisitGenReq(intent = intent.trim())))
+    suspend fun parseNlTripDraft(
+        prompt: String,
+        cityHint: String = "",
+        answers: Map<String, String> = emptyMap(),
+        history: List<NlHistoryMsg> = emptyList(),
+        onStep: ((Int, String) -> Unit)? = null,
+    ): Result<AiNlDraftResp> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isConfigured || !isAuthenticated) error("请先登录后使用 DeepSeek AI 能力")
+                ensureFreshToken()
+                val wantStream = onStep != null
+                val payload =
+                    json.encodeToString(
+                        AiNlDraftReq(
+                            prompt = prompt.trim(),
+                            cityHint = cityHint.trim(),
+                            answers = answers,
+                            history = history,
+                            stream = wantStream,
+                        )
+                    )
+                if (!wantStream) {
+                    val raw = callAiEdge(payload)
+                    val parsed = json.decodeFromString<AiNlDraftResp>(raw)
+                    if (!parsed.ok) error(parsed.error.ifBlank { "AI 理解旅行想法失败" })
+                    return@runCatching parsed
+                }
+                val req =
+                    Request.Builder()
+                        .url(funcUrl("ai-engine"))
+                        .header("apikey", BuildConfig.SUPABASE_PUBLISHABLE_KEY)
+                        .header("Authorization", "Bearer ${session.accessToken}")
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "text/event-stream")
+                        .post(payload.toRequestBody(jsonMedia))
+                        .build()
+                var resp = aiHttpClient.newCall(req).execute()
+                if (resp.code == 401 && session.refreshToken.isNotBlank()) {
+                    resp.close()
+                    if (refreshSession().isSuccess) {
+                        resp =
+                            aiHttpClient.newCall(
+                                req.newBuilder().header("Authorization", "Bearer ${session.accessToken}").build()
+                            ).execute()
+                    }
+                }
+                resp.use { r ->
+                    if (!r.isSuccessful) error("DeepSeek AI 请求失败 (HTTP ${r.code})")
+                    val ct = r.header("Content-Type").orEmpty()
+                    if (!ct.contains("text/event-stream")) {
+                        val raw = r.body?.string().orEmpty()
+                        val parsed = json.decodeFromString<AiNlDraftResp>(raw)
+                        if (!parsed.ok) error(parsed.error.ifBlank { "AI 理解旅行想法失败" })
+                        return@runCatching parsed
+                    }
+                    val reader = r.body?.charStream()?.buffered() ?: error("AI 流响应为空")
+                    var currentEvent = ""
+                    var finalResp: AiNlDraftResp? = null
+                    var errMsg = ""
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        when {
+                            line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
+                            line.startsWith("data:") -> {
+                                val dataStr = line.removePrefix("data:").trim()
+                                when (currentEvent) {
+                                    "step" -> {
+                                        val st = runCatching { json.decodeFromString<SseStepPayload>(dataStr) }.getOrNull()
+                                        if (st != null && st.text.isNotBlank()) onStep?.invoke(st.step, st.text)
+                                    }
+                                    "result" -> {
+                                        finalResp = json.decodeFromString<AiNlDraftResp>(dataStr)
+                                    }
+                                    "error" -> errMsg = dataStr
+                                }
+                            }
+                        }
+                    }
+                    val parsed = finalResp ?: error(errMsg.ifBlank { "AI 未返回草稿结果" })
+                    if (!parsed.ok) error(parsed.error.ifBlank { "AI 理解旅行想法失败" })
+                    parsed
+                }
+            }
+        }
+
+    suspend fun parseBookingScreenshotText(
+        text: String,
+        cityHint: String = "",
+    ): Result<AiBookingParseResp> = runCatching {
+        val raw = callAiEdge(json.encodeToString(AiBookingParseReq(text = text.trim(), cityHint = cityHint.trim())))
+        val parsed = json.decodeFromString<AiBookingParseResp>(raw)
+        if (!parsed.ok) error(parsed.error.ifBlank { "订单截图解析失败" })
+        parsed
+    }
+
+    suspend fun generateVisitCard(intent: String, planId: String? = null): Result<AiVisitGenResp> = runCatching {
+        val raw = callAiEdge(json.encodeToString(AiVisitGenReq(intent = intent.trim(), planId = planId)))
         val parsed = json.decodeFromString<AiVisitGenResp>(raw)
         if (!parsed.ok || parsed.card == null) error(parsed.error.ifBlank { "串门卡片生成失败" })
         parsed

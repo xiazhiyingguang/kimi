@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,15 +17,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
+@Serializable
 private data class WorkshopTurn(
     val id: String,
     val isUser: Boolean,
     val text: String,
     val draftResp: AiNlDraftResp? = null,
 )
+
+private val workshopJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+private fun defaultWorkshopTurns(): List<WorkshopTurn> =
+    listOf(
+        WorkshopTurn(
+            id = "welcome",
+            isUser = false,
+            text = "你好！我是你的 **AI 行程规划工作台**。你可以像聊天一样告诉我目的地、预算、同行人、到达时刻或任何临时想法，我会边思考边给你生成结构化草稿卡片，并**自动保存对话记录**，下次打开可继续修改。",
+        )
+    )
 
 private val WorkshopQuickRefinements =
     listOf(
@@ -42,6 +59,8 @@ fun AiPlanWorkshopSheet(
     onDismiss: () -> Unit,
     onApplyDraft: (AiNlDraftResp) -> Unit,
 ) {
+    val context = LocalContext.current
+    val workshopPrefs = remember { context.getSharedPreferences("buddy_workshop_cache_v1", 0) }
     val scope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -49,17 +68,24 @@ fun AiPlanWorkshopSheet(
     var errorMsg by remember { mutableStateOf("") }
     var turns by remember {
         mutableStateOf(
-            listOf(
-                WorkshopTurn(
-                    id = "welcome",
-                    isUser = false,
-                    text = "你好！我是你的 AI 行程规划工作台。你可以像聊天一样告诉我目的地、预算、同行人、到达时刻或任何临时想法，我会边思考边给你生成结构化草稿卡片，支持多轮连续修改。",
-                )
-            )
+            runCatching {
+                val raw = workshopPrefs.getString("turns", "").orEmpty()
+                if (raw.isBlank()) defaultWorkshopTurns()
+                else workshopJson.decodeFromString<List<WorkshopTurn>>(raw).ifEmpty { defaultWorkshopTurns() }
+            }.getOrDefault(defaultWorkshopTurns())
         )
     }
     var pendingAnswers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var latestResp by remember { mutableStateOf<AiNlDraftResp?>(null) }
+    var latestResp by remember {
+        mutableStateOf(turns.lastOrNull { it.draftResp != null }?.draftResp)
+    }
+
+    fun persistTurns(next: List<WorkshopTurn>) {
+        turns = next
+        runCatching {
+            workshopPrefs.edit().putString("turns", workshopJson.encodeToString(next.takeLast(30))).apply()
+        }
+    }
 
     fun sendTurn(userMsg: String, answers: Map<String, String> = emptyMap()) {
         val clean = userMsg.trim()
@@ -69,10 +95,10 @@ fun AiPlanWorkshopSheet(
                 .filter { it.id != "welcome" }
                 .takeLast(6)
                 .map { NlHistoryMsg(role = if (it.isUser) "user" else "assistant", content = it.text) }
-        turns = turns + WorkshopTurn(id = "u_${System.currentTimeMillis()}", isUser = true, text = clean)
+        persistTurns(turns + WorkshopTurn(id = "u_${System.currentTimeMillis()}", isUser = true, text = clean))
         busy = true
         errorMsg = ""
-        liveSteps = listOf("已连接 DeepSeek AI 规划引擎…")
+        liveSteps = listOf("正在为你构思行程方案…")
         scope.launch {
             SupabaseStore.parseNlTripDraft(
                     prompt = clean,
@@ -89,14 +115,15 @@ fun AiPlanWorkshopSheet(
                         resp.clarifications.associate { q ->
                             q.question to q.options.getOrNull(q.defaultIndex).orEmpty()
                         }
-                    turns =
+                    persistTurns(
                         turns +
                             WorkshopTurn(
                                 id = "a_${System.currentTimeMillis()}",
                                 isUser = false,
-                                text = resp.summary.ifBlank { "已为你生成 ${resp.city} ${resp.days} 天行程草案。" },
+                                text = resp.summary.ifBlank { "已为你生成 **${resp.city} ${resp.days} 天**行程草案。" },
                                 draftResp = resp,
                             )
+                    )
                 }
                 .onFailure { err ->
                     errorMsg = err.message ?: "AI 规划失败，请重试"
@@ -125,18 +152,35 @@ fun AiPlanWorkshopSheet(
                 .padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val listState = rememberLazyListState()
+            LaunchedEffect(turns.size, busy, liveSteps.size) {
+                val total = turns.size + if (busy && liveSteps.isNotEmpty()) 1 else 0
+                if (total > 0) listState.animateScrollToItem(total - 1)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(20.dp), Leaf)
-                Spacer(Modifier.width(6.dp))
                 Column(Modifier.weight(1f)) {
-                    Label("AI 多轮对话规划工作台", 18, Pine, true)
-                    Label("支持流式思考 · 追问澄清 · 连续迭代修改", 11, Gray)
+                    Label("AI 行程规划助手", 17, Pine, true, lines = 1)
+                    Label("自动保存对话 · 支持连续修改", 11, Gray, lines = 1)
+                }
+                if (turns.size > 1 && !busy) {
+                    TextButton(
+                        onClick = {
+                            latestResp = null
+                            pendingAnswers = emptyMap()
+                            persistTurns(defaultWorkshopTurns())
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("清空", color = Gray)
+                    }
                 }
                 Tool(Icons.Rounded.Close, "关闭", Color.White, onDismiss)
             }
 
             LazyColumn(
                 Modifier.weight(1f),
+                state = listState,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
@@ -167,7 +211,7 @@ fun AiPlanWorkshopSheet(
                                 Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
-                                Label(turn.text, 14, Ink)
+                                MarkdownText(turn.text, fontSizeSp = 14)
                                 turn.draftResp?.let { resp ->
                                     if (resp.reasoningSteps.isNotEmpty()) {
                                         Column(
@@ -177,7 +221,7 @@ fun AiPlanWorkshopSheet(
                                                 .padding(9.dp),
                                             verticalArrangement = Arrangement.spacedBy(3.dp),
                                         ) {
-                                            Label("深度思考过程", 11, Pine, true)
+                                            Label("规划思路", 11, Pine, true)
                                             resp.reasoningSteps.forEach { st ->
                                                 Label("✓ $st", 11, Gray)
                                             }
@@ -195,16 +239,23 @@ fun AiPlanWorkshopSheet(
                                     }
                                     if (resp.stops.isNotEmpty()) {
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Label("已通过腾讯 LBS 落位的推荐地点（${resp.stops.size} 站）", 12, Pine, true)
-                                            resp.stops.take(6).forEach { st ->
+                                            Label("已核验位置的推荐地点（共 ${resp.stops.size} 站）", 12, Pine, true)
+                                            resp.stops.forEachIndexed { sIdx, st ->
+                                                val outdoorLandmark =
+                                                    listOf("塔", "公园", "城墙", "街", "广场", "湖", "山", "景区")
+                                                        .any { st.name.contains(it) } &&
+                                                        !st.name.contains("博物") &&
+                                                        !st.name.contains("十二时辰")
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
                                                     Icon(Icons.Rounded.Place, null, Modifier.size(14.dp), Leaf)
-                                                    Label(st.name, 13, Ink, true, Modifier.weight(1f), 1)
+                                                    Label("${sIdx + 1}. ${st.name}", 13, Ink, true, Modifier.weight(1f), 1)
                                                     Tag(
-                                                        if (st.isMeal) "美食" else if (st.isIndoor) "室内" else "景点",
+                                                        if (st.isMeal) "美食"
+                                                        else if (st.isIndoor && !outdoorLandmark) "室内"
+                                                        else "景点",
                                                         Wash,
                                                         Pine,
                                                     )
@@ -247,7 +298,7 @@ fun AiPlanWorkshopSheet(
                                                     }
                                                 }
                                             }
-                                            Action("按确认项更新草案", Modifier.fillMaxWidth(), Lime) {
+                                            Action("按确认项更新草案", Modifier.fillMaxWidth(), Pine) {
                                                 val summaryMsg =
                                                     pendingAnswers.entries.joinToString("；") { "${it.key}${it.value}" }
                                                 sendTurn(summaryMsg.ifBlank { "按默认偏好优化" }, pendingAnswers)

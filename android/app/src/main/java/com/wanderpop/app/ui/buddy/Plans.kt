@@ -3,11 +3,16 @@ package com.wanderpop.app.ui.buddy
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -684,7 +690,13 @@ fun Route(s: Studio) {
                                 (it.stopName == detail.name || detail.name.contains(it.stopName))
                         }
                         key(ref.day, ref.position, detail.name, detail.lat, detail.lng) {
-                            StopDetailBody(s, detail, issues, toolbarHeight + extraBottomPadding)
+                            StopDetailBody(
+                                s = s,
+                                stop = detail,
+                                issues = issues,
+                                bottomPadding = toolbarHeight + extraBottomPadding,
+                                onEdit = { field -> editingStopField = ref to field },
+                            )
                         }
                     }
                     section == 0 -> {
@@ -845,11 +857,99 @@ fun Route(s: Studio) {
                             }
                             else -> {
                                 val curDayNote = p.dayNoteFor(safeDay + 1)
+                                val haptic = LocalHapticFeedback.current
+                                val cardGapPx = with(density) { 10.dp.toPx() }
+                                var draggingUid by remember(safeDay, editMode) { mutableStateOf<String?>(null) }
+                                var dragOffsetY by remember(safeDay, editMode) { mutableFloatStateOf(0f) }
+                                var reorderItems by remember(safeDay, dayStops) {
+                                    mutableStateOf(
+                                        dayStops.mapIndexed { i, st ->
+                                            "${safeDay}_${i}_${st.name}_${st.lat}_${st.lng}" to st
+                                        }
+                                    )
+                                }
+                                val latestDayStops by rememberUpdatedState(dayStops)
+                                val latestUpdateDayStops by rememberUpdatedState(
+                                    { list: List<PlanStop> ->
+                                        updateDayStops(safeDay, list, "已调整行程顺序")
+                                    }
+                                )
+                                val itemHeights = remember(safeDay) { mutableStateMapOf<String, Int>() }
+
+                                fun startDrag(uid: String) {
+                                    draggingUid = uid
+                                    dragOffsetY = 0f
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+
+                                fun stepDrag(uid: String, deltaY: Float) {
+                                    if (draggingUid != uid) draggingUid = uid
+                                    dragOffsetY += deltaY
+                                    val curList = reorderItems
+                                    val curIdx = curList.indexOfFirst { it.first == uid }
+                                    if (curIdx < 0) return
+                                    val curH = (itemHeights[uid]?.toFloat() ?: 160f)
+                                    val swapThreshold = (curH + cardGapPx) * 0.52f
+                                    if (dragOffsetY > swapThreshold && curIdx < curList.lastIndex) {
+                                        val nextUid = curList[curIdx + 1].first
+                                        val nextH = (itemHeights[nextUid]?.toFloat() ?: curH) + cardGapPx
+                                        val mutated = curList.toMutableList()
+                                        val moved = mutated.removeAt(curIdx)
+                                        mutated.add(curIdx + 1, moved)
+                                        reorderItems = mutated
+                                        val aChecked = curIdx in selectedForBatch
+                                        val bChecked = (curIdx + 1) in selectedForBatch
+                                        if (aChecked != bChecked) {
+                                            val nextSel = selectedForBatch.toMutableSet()
+                                            if (aChecked) nextSel.add(curIdx + 1) else nextSel.remove(curIdx + 1)
+                                            if (bChecked) nextSel.add(curIdx) else nextSel.remove(curIdx)
+                                            selectedForBatch = nextSel
+                                        }
+                                        dragOffsetY -= nextH
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (dragOffsetY < -swapThreshold && curIdx > 0) {
+                                        val prevUid = curList[curIdx - 1].first
+                                        val prevH = (itemHeights[prevUid]?.toFloat() ?: curH) + cardGapPx
+                                        val mutated = curList.toMutableList()
+                                        val moved = mutated.removeAt(curIdx)
+                                        mutated.add(curIdx - 1, moved)
+                                        reorderItems = mutated
+                                        val aChecked = curIdx in selectedForBatch
+                                        val bChecked = (curIdx - 1) in selectedForBatch
+                                        if (aChecked != bChecked) {
+                                            val nextSel = selectedForBatch.toMutableSet()
+                                            if (aChecked) nextSel.add(curIdx - 1) else nextSel.remove(curIdx - 1)
+                                            if (bChecked) nextSel.add(curIdx) else nextSel.remove(curIdx)
+                                            selectedForBatch = nextSel
+                                        }
+                                        dragOffsetY += prevH
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+
+                                fun finishDrag() {
+                                    val wasDragging = draggingUid != null
+                                    draggingUid = null
+                                    dragOffsetY = 0f
+                                    if (wasDragging) {
+                                        val finalStops = reorderItems.map { it.second }
+                                        if (finalStops != latestDayStops) {
+                                            latestUpdateDayStops(
+                                                finalStops.map { it.copy(startTime = "", endTime = "") }
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Column(
-                                    Modifier.fillMaxSize().verticalScroll(dayScrolls[safeDay.coerceIn(dayScrolls.indices)])
+                                    Modifier.fillMaxSize()
+                                        .verticalScroll(
+                                            dayScrolls[safeDay.coerceIn(dayScrolls.indices)],
+                                            enabled = draggingUid == null,
+                                        )
                                         .padding(horizontal = 20.dp, vertical = 12.dp)
                                         .padding(bottom = toolbarHeight + extraBottomPadding),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (editMode) 10.dp else 6.dp),
                                 ) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Label(dayDateLabels.getOrElse(safeDay) { "第 ${safeDay + 1} 天" }, 20, Ink, true, Modifier.weight(1f))
@@ -886,6 +986,15 @@ fun Route(s: Studio) {
                                             }
                                         }
                                     }
+                                    if (editMode && dayStops.size > 1) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.DragIndicator, null, Modifier.size(15.dp), Pine)
+                                            Label("按住卡片右侧 ≡ 或长按卡片，直接上下拖拽调整顺序", 12, Gray)
+                                        }
+                                    }
                                     if (curDayNote.isNotBlank()) {
                                         Label(curDayNote, 14, Gray, modifier = Modifier.fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp)).clickable { editingDayNoteForDay = safeDay + 1 }
@@ -910,44 +1019,65 @@ fun Route(s: Studio) {
                                             }
                                         }
                                     }
-                                    dayStops.forEachIndexed { index, stop ->
-                                        if (index > 0 && !editMode) {
-                                            val origin = dayStops[index - 1]
-                                            ItineraryLegRow(origin, stop, activeMode, dayRoute?.legs?.getOrNull(index - 1)) {
-                                                editingLeg = origin to ItineraryStopRef(safeDay, index, stop)
+                                    if (editMode) {
+                                        reorderItems.forEachIndexed { index, (uid, stop) ->
+                                            key(uid) {
+                                                val selected = index in selectedForBatch
+                                                val isDragging = draggingUid == uid
+                                                EditableItineraryStopCard(
+                                                    stop = stop,
+                                                    number = index + 1,
+                                                    checked = selected,
+                                                    isDragging = isDragging,
+                                                    dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                                                    modifier =
+                                                        Modifier
+                                                            .onGloballyPositioned { coords ->
+                                                                itemHeights[uid] = coords.size.height
+                                                            }
+                                                            .pointerInput(uid) {
+                                                                detectDragGesturesAfterLongPress(
+                                                                    onDragStart = { startDrag(uid) },
+                                                                    onDragEnd = { finishDrag() },
+                                                                    onDragCancel = { finishDrag() },
+                                                                    onDrag = { change, dragAmount ->
+                                                                        change.consume()
+                                                                        stepDrag(uid, dragAmount.y)
+                                                                    },
+                                                                )
+                                                            },
+                                                    dragHandleModifier =
+                                                        Modifier.pointerInput(uid) {
+                                                            detectDragGestures(
+                                                                onDragStart = { startDrag(uid) },
+                                                                onDragEnd = { finishDrag() },
+                                                                onDragCancel = { finishDrag() },
+                                                                onDrag = { change, dragAmount ->
+                                                                    change.consume()
+                                                                    stepDrag(uid, dragAmount.y)
+                                                                },
+                                                            )
+                                                        },
+                                                    onToggleCheck = {
+                                                        selectedForBatch =
+                                                            if (selected) selectedForBatch - index
+                                                            else selectedForBatch + index
+                                                    },
+                                                )
                                             }
                                         }
-                                        val selected = index in selectedForBatch
-                                        ItineraryStopRow(
-                                            s, stop, index + 1, editing = editMode, checked = selected,
-                                            onClick = {
-                                                if (editMode) {
-                                                    selectedForBatch = if (selected) selectedForBatch - index else selectedForBatch + index
-                                                } else openStop(ItineraryStopRef(safeDay, index, stop))
-                                            },
-                                        ) {
-                                            Row {
-                                                IconButton(
-                                                    enabled = index > 0,
-                                                    modifier = Modifier.size(48.dp),
-                                                    onClick = {
-                                                        val updated = dayStops.toMutableList()
-                                                        val item = updated.removeAt(index)
-                                                        updated.add(index - 1, item.copy(startTime = "", endTime = ""))
-                                                        updateDayStops(safeDay, updated, "已将「${item.name}」前移")
-                                                    },
-                                                ) { Icon(Icons.Rounded.KeyboardArrowUp, "上移", tint = if (index > 0) Pine else Gray.copy(.35f)) }
-                                                IconButton(
-                                                    enabled = index < dayStops.lastIndex,
-                                                    modifier = Modifier.size(48.dp),
-                                                    onClick = {
-                                                        val updated = dayStops.toMutableList()
-                                                        val item = updated.removeAt(index)
-                                                        updated.add(index + 1, item.copy(startTime = "", endTime = ""))
-                                                        updateDayStops(safeDay, updated, "已将「${item.name}」后移")
-                                                    },
-                                                ) { Icon(Icons.Rounded.KeyboardArrowDown, "下移", tint = if (index < dayStops.lastIndex) Pine else Gray.copy(.35f)) }
+                                    } else {
+                                        dayStops.forEachIndexed { index, stop ->
+                                            if (index > 0) {
+                                                val origin = dayStops[index - 1]
+                                                ItineraryLegRow(origin, stop, activeMode, dayRoute?.legs?.getOrNull(index - 1)) {
+                                                    editingLeg = origin to ItineraryStopRef(safeDay, index, stop)
+                                                }
                                             }
+                                            ItineraryStopRow(
+                                                s, stop, index + 1, editing = false, checked = false,
+                                                onClick = { openStop(ItineraryStopRef(safeDay, index, stop)) },
+                                            )
                                         }
                                     }
                                 }
@@ -965,30 +1095,39 @@ fun Route(s: Studio) {
                         s.hint("未找到可用的地图导航应用")
                     }
                 } else if (editMode) {
-                    // Batch Edit Toolbar (全选 / 移到某天 / 待计划 / 删除 / 完成)
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(Color.White)
-                            .border(0.8.dp, Hairline)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val allChecked = dayStops.isNotEmpty() && selectedForBatch.size == dayStops.size
-                        TextButton(
-                            onClick = {
-                                selectedForBatch =
-                                    if (allChecked) emptySet() else dayStops.indices.toSet()
-                            }
+                    // Batch Edit Toolbar: 4 evenly distributed controls across full width!
+                    val allChecked = dayStops.isNotEmpty() && selectedForBatch.size == dayStops.size
+                    val hasSelection = selectedForBatch.isNotEmpty()
+                    ItineraryActionBar {
+                        StopAction(
+                            label = if (allChecked) "取消全选" else "全选",
+                            icon = if (allChecked) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Text(if (allChecked) "取消" else "全选", color = Pine, fontWeight = FontWeight.Bold)
+                            selectedForBatch =
+                                if (allChecked) emptySet() else dayStops.indices.toSet()
                         }
-                        Box {
-                            TextButton(
-                                enabled = selectedForBatch.isNotEmpty(),
-                                onClick = { showBatchMoveMenu = true },
-                            ) { Text("移天", color = if (selectedForBatch.isNotEmpty()) Ink else Gray) }
+                        Box(Modifier.weight(1f)) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .heightIn(min = 55.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(if (hasSelection) Wash else Wash.copy(alpha = 0.55f))
+                                    .clickable(enabled = hasSelection, role = Role.Button) {
+                                        showBatchMoveMenu = true
+                                    }
+                                    .padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DriveFileMove,
+                                    null,
+                                    Modifier.size(21.dp),
+                                    if (hasSelection) Pine else Gray.copy(alpha = 0.55f),
+                                )
+                                Label("移天", 12, if (hasSelection) Pine else Gray.copy(alpha = 0.55f), true, lines = 1)
+                            }
                             DropdownMenu(showBatchMoveMenu, { showBatchMoveMenu = false }) {
                                 (0 until days).filter { it != safeDay }.forEach { targetD ->
                                     DropdownMenuItem(
@@ -1012,20 +1151,40 @@ fun Route(s: Studio) {
                                 )
                             }
                         }
-                        TextButton(
-                            enabled = selectedForBatch.isNotEmpty(),
-                            onClick = {
-                                val cnt = selectedForBatch.size
-                                applyStopChange(p.removeItineraryStops(safeDay, selectedForBatch), "已批量移除 $cnt 个地点")
-                                selectedForBatch = emptySet()
-                            },
+                        Column(
+                            Modifier.weight(1f)
+                                .heightIn(min = 55.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(if (hasSelection) Red.copy(alpha = 0.10f) else Wash.copy(alpha = 0.55f))
+                                .clickable(enabled = hasSelection, role = Role.Button) {
+                                    val cnt = selectedForBatch.size
+                                    applyStopChange(p.removeItineraryStops(safeDay, selectedForBatch), "已批量移除 $cnt 个地点")
+                                    selectedForBatch = emptySet()
+                                }
+                                .padding(vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Text(
-                                if (selectedForBatch.isNotEmpty()) "删除(${selectedForBatch.size})" else "删除",
-                                color = if (selectedForBatch.isNotEmpty()) Red else Gray,
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                null,
+                                Modifier.size(21.dp),
+                                if (hasSelection) Red else Gray.copy(alpha = 0.55f),
+                            )
+                            Label(
+                                if (hasSelection) "删除(${selectedForBatch.size})" else "删除",
+                                12,
+                                if (hasSelection) Red else Gray.copy(alpha = 0.55f),
+                                true,
+                                lines = 1,
                             )
                         }
-                        Action("完成", bg = Pine) {
+                        StopAction(
+                            label = "完成",
+                            icon = Icons.Rounded.Check,
+                            modifier = Modifier.weight(1f),
+                            primary = true,
+                        ) {
                             editMode = false
                             selectedForBatch = emptySet()
                         }
@@ -1045,8 +1204,7 @@ fun Route(s: Studio) {
                             if (dayStops.isNotEmpty()) adjust = true else s.hint("请先添加地点")
                         }
                         StopAction("问 AI", Icons.Rounded.AutoAwesome, Modifier.weight(1f), primary = true) {
-                            if (s.cloudConversations.any { it.kind == "companion" }) s.chat(-1)
-                            else s.hint("请稍后再试")
+                            s.chatWithPlan(p.id)
                         }
                     }
                 }
@@ -1328,7 +1486,7 @@ fun Route(s: Studio) {
                 val updated = p.updateItineraryStop(ref) { current ->
                     when (field) {
                         StopField.Note -> current.copy(userNote = updatedStop.userNote)
-                        StopField.Booking -> current.copy(booked = updatedStop.booked)
+                        StopField.Booking -> current.copy(booked = updatedStop.booked, userNote = updatedStop.userNote)
                         StopField.Cost -> current.copy(costCny = updatedStop.costCny)
                     }
                 }

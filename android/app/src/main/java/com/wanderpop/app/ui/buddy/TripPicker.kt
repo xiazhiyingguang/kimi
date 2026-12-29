@@ -128,7 +128,7 @@ fun TripPicker(
         if (source != "热门") return@LaunchedEffect
         results = emptyList()
         error = ""
-        progress = "正在加载「${HotGroupTabs[hotGroupIdx].first}」…"
+        progress = "正在加载「${tagLabel(HotGroupTabs[hotGroupIdx].first)}」…"
         val kw = HotGroupTabs[hotGroupIdx].second
         val response = SupabaseStore.searchPois(kw, city)
         ensureActive()
@@ -231,7 +231,8 @@ fun TripPicker(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    HotGroupTabs.forEachIndexed { idx, (label, _) ->
+                    HotGroupTabs.forEachIndexed { idx, (rawLabel, _) ->
+                        val label = tagLabel(rawLabel)
                         val active = idx == hotGroupIdx
                         Box(
                             Modifier.clip(CircleShape)

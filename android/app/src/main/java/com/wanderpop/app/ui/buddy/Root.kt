@@ -1,8 +1,15 @@
 package com.wanderpop.app.ui.buddy
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,15 +19,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,7 +79,16 @@ fun BuddyApp(s: Studio = viewModel()) {
         BackHandler(page != null || s.sheet != "" || voice.active) {
             if (voice.active) voice.finish(false) else s.back()
         }
-        Box(Modifier.fillMaxSize().background(Milk).safeDrawingPadding().imePadding()) {
+        val density = LocalDensity.current
+        val imeVisible = WindowInsets.ime.getBottom(density) > 0
+        val applyRootImePadding = page != null || !s.signedIn || !s.data.ready
+        Box(
+            Modifier.fillMaxSize()
+                .background(Milk)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .then(if (applyRootImePadding) Modifier.imePadding() else Modifier)
+        ) {
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).clipToBounds()) {
                     key(s.signedIn, page, s.tab) {
@@ -95,7 +115,7 @@ fun BuddyApp(s: Studio = viewModel()) {
                         }
                     }
                 }
-                if (page == null && s.signedIn && s.data.ready) Dock(s, voice)
+                if (page == null && s.signedIn && s.data.ready && !imeVisible) Dock(s, voice)
             }
             if (s.sheet == "快捷") {
                 CaptureMenu(s, voice)
@@ -131,9 +151,10 @@ fun Dock(s: Studio, voice: Voice) {
     Row(
         Modifier.fillMaxWidth()
             .shadow(
-                12.dp,
+                14.dp,
                 RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-                spotColor = Gray.copy(.18f),
+                spotColor = Pine.copy(.16f),
+                ambientColor = Pine.copy(.12f),
             )
             .background(Color.White)
             .height(DockHeight),
@@ -143,8 +164,8 @@ fun Dock(s: Studio, voice: Voice) {
             if (i == 2) {
                 Box(
                     Modifier.size(54.dp)
-                        .background(Lime, CircleShape)
-                        .border(1.dp, Pine.copy(.18f), CircleShape)
+                        .shadow(8.dp, CircleShape, spotColor = Ink.copy(.28f))
+                        .background(Ink, CircleShape)
                         .semantics {
                             onClick("发布") {
                                 s.sheet = "快捷"
@@ -193,20 +214,137 @@ fun Dock(s: Studio, voice: Voice) {
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Add, "发布", Modifier.size(30.dp), Pine)
+                    Icon(Icons.Rounded.Add, "发布", Modifier.size(28.dp), Color.White)
                 }
             }
             val active = i == s.tab
-            val tint = if (active) Pine else Color(0xff686b72)
+            val tint by
+                animateColorAsState(
+                    if (active) Pine else Color(0xff686b72),
+                    animationSpec = tween(200),
+                    label = "dockTint$i",
+                )
+            val pillBg by
+                animateColorAsState(
+                    if (active) Mint else Color.Transparent,
+                    animationSpec = tween(220),
+                    label = "dockPillBg$i",
+                )
+            val pillWidth by
+                animateDpAsState(
+                    targetValue = if (active) 48.dp else 28.dp,
+                    animationSpec =
+                        spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                    label = "dockPillW$i",
+                )
+            val liftDp by
+                animateDpAsState(
+                    targetValue = if (active) (-2).dp else 0.dp,
+                    animationSpec =
+                        spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    label = "dockLift$i",
+                )
+            val iconScale = remember { Animatable(1f) }
+            val iconRot = remember { Animatable(0f) }
+            val animScope = rememberCoroutineScope()
+
+            // 每次切到该 Tab 时触发专属灵动微动效（缩放弹跳 + 指南针旋转 / 爪印摇摆 / 气泡轻弹）
+            LaunchedEffect(active) {
+                if (active) {
+                    launch {
+                        iconScale.snapTo(0.82f)
+                        iconScale.animateTo(
+                            1.14f,
+                            spring(dampingRatio = 0.45f, stiffness = 560f),
+                        )
+                        iconScale.animateTo(
+                            1.06f,
+                            spring(dampingRatio = 0.65f, stiffness = 360f),
+                        )
+                    }
+                    when (i) {
+                        0 -> {
+                            iconRot.snapTo(0f)
+                            iconRot.animateTo(-22f, tween(110))
+                            iconRot.animateTo(12f, tween(120))
+                            iconRot.animateTo(0f, spring(dampingRatio = 0.5f, stiffness = 420f))
+                        }
+                        1 -> {
+                            iconRot.snapTo(0f)
+                            iconRot.animateTo(-14f, tween(90))
+                            iconRot.animateTo(14f, tween(110))
+                            iconRot.animateTo(-6f, tween(90))
+                            iconRot.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 450f))
+                        }
+                        else -> iconRot.snapTo(0f)
+                    }
+                } else {
+                    iconScale.animateTo(1f, spring(stiffness = Spring.StiffnessMedium))
+                    iconRot.animateTo(0f, tween(150))
+                }
+            }
+
             Column(
-                Modifier.weight(1f).clickable { s.tab = i }.padding(vertical = 8.dp),
+                Modifier.weight(1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (s.tab == i) {
+                            // 重复点击当前 Tab 也有轻微回弹触感
+                            animScope.launch {
+                                iconScale.animateTo(0.88f, tween(70))
+                                iconScale.animateTo(
+                                    1.06f,
+                                    spring(dampingRatio = 0.45f, stiffness = 500f),
+                                )
+                            }
+                        } else {
+                            s.tab = i
+                        }
+                    }
+                    .padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Box {
-                    Icon(icons[i], null, Modifier.size(24.dp), tint)
+                Box(
+                    Modifier.width(pillWidth)
+                        .height(30.dp)
+                        .offset(y = liftDp)
+                        .clip(CircleShape)
+                        .background(pillBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        icons[i],
+                        null,
+                        Modifier.size(22.dp)
+                            .graphicsLayer {
+                                scaleX = iconScale.value
+                                scaleY = iconScale.value
+                                rotationZ = iconRot.value
+                            },
+                        tint,
+                    )
                     if (i == 2 && s.totalUnreadCount() > 0)
                         Box(
-                            Modifier.align(Alignment.TopEnd).size(9.dp).background(Red, CircleShape)
+                            Modifier.align(Alignment.TopEnd)
+                                .padding(top = 3.dp, end = 6.dp)
+                                .size(8.dp)
+                                .background(Red, CircleShape)
+                        )
+                    if (i == 1 && (s.unseenOrganicVisits > 0 || s.liveEncounter.active))
+                        Box(
+                            Modifier.align(Alignment.TopEnd)
+                                .padding(top = 3.dp, end = 6.dp)
+                                .size(8.dp)
+                                .background(if (s.unseenOrganicVisits > 0) Red else Pine, CircleShape)
                         )
                 }
                 Label(label, 11, tint, active)
@@ -238,29 +376,49 @@ fun Menu(s: Studio) {
         "意图" -> {
             var intent by remember { mutableStateOf("") }
             var selectedPlan by remember { mutableStateOf<String?>(null) }
-            Label("这次想聊点什么？", 22, bold = true)
+            val upcomingPlans = d.plans.filter { it.status == "待出发" && it.id.isNotBlank() }
+            val nextCity =
+                upcomingPlans.firstOrNull()?.resolvedStops()?.firstOrNull()?.city?.cityName()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: upcomingPlans.firstOrNull()?.title?.substringBefore(" ·")?.cityName()
+                        ?.takeIf { it.isNotBlank() }
+                    ?: s.detectedCity.ifBlank { "附近" }
+            Label("放 ${d.pet} 去哪儿溜达？", 22, bold = true)
+            Label("不用填死板条件，${d.pet}会按你的品味自由聊天，聊得来就多聊，不合拍就礼貌溜走。", 12, Gray)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("交换私藏去处", "找同城搭子", "随便认识同频人").forEach { goal ->
+                listOf(
+                    "随便逛逛，碰碰运气",
+                    "去${nextCity}的小店咖啡馆转转",
+                    "找同城慢游搭子",
+                ).forEach { goal ->
                     Action(goal, bg = if (intent == goal) Mint else Color.White) { intent = goal }
                 }
             }
             OutlinedTextField(
                 intent, { intent = it.take(240) }, Modifier.fillMaxWidth(),
-                label = { Text("自定义串门任务") },
-                placeholder = { Text("比如周末找人去沙坡尾拍照") },
+                label = { Text("或者随口叮嘱一句（可选）") },
+                placeholder = { Text("比如：想找喜欢逛旧书店、拍胶片又不爱早起的朋友") },
                 maxLines = 3,
             )
-            Label("带着行程找搭子（可选）", 16, bold = true)
-            Option(if (selectedPlan == null) "✓ 不绑定行程" else "不绑定行程") { selectedPlan = null }
-            d.plans.filter { it.status == "待出发" && it.id.isNotBlank() }.forEach { plan ->
-                Option("${if (selectedPlan == plan.id) "✓ " else ""}${plan.title} · ${plan.dates}", Icons.Rounded.Map) {
-                    selectedPlan = plan.id
+            if (upcomingPlans.isNotEmpty()) {
+                Label("顺路带上某趟行程（可选）", 15, bold = true)
+                Option(if (selectedPlan == null) "✓ 随便溜达，不限行程" else "随便溜达，不限行程") { selectedPlan = null }
+                upcomingPlans.forEach { plan ->
+                    Option("${if (selectedPlan == plan.id) "✓ " else ""}${plan.title} · ${plan.dates}", Icons.Rounded.Map) {
+                        selectedPlan = plan.id
+                    }
                 }
             }
-            Label("使用旅行偏好和日期重叠匹配，只向对方展示概括的匹配结论。", 12, Gray)
-            Action("派${d.pet}出去串门", Modifier.fillMaxWidth()) {
-                if (intent.isNotBlank() || selectedPlan != null) s.visit(intent.ifBlank { "找同目的地旅行搭子" }, selectedPlan)
-                else s.hint("请选择或填写本次串门任务")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("后台悄悄溜达", Modifier.weight(1f), Mint) {
+                    val finalIntent = intent.ifBlank { "随便逛逛，偶遇同频旅友" }
+                    s.visit(finalIntent, selectedPlan, background = true)
+                    s.hint("${d.pet}已背上小包去溜达，你可以继续逛，回来会提醒你～")
+                }
+                Action("现场围观溜达", Modifier.weight(1f), Pine) {
+                    val finalIntent = intent.ifBlank { "随便逛逛，偶遇同频旅友" }
+                    s.visit(finalIntent, selectedPlan, background = false)
+                }
             }
         }
         "串门记录" ->

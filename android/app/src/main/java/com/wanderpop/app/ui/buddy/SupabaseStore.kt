@@ -356,6 +356,22 @@ private data class AiChatReq(
     @SerialName("user_text") val userText: String,
     val stream: Boolean = true,
     @SerialName("active_plan_id") val activePlanId: String = "",
+    @SerialName("web_search") val webSearch: Boolean = true,
+    @SerialName("web_context") val webContext: String = "",
+    @SerialName("city_hint") val cityHint: String = "",
+    @SerialName("plan_snapshot") val planSnapshot: String = "",
+    @SerialName("user_lat") val userLat: Double? = null,
+    @SerialName("user_lng") val userLng: Double? = null,
+)
+
+@Serializable
+private data class EnsureCompanionReq(val action: String = "ensure_companion")
+
+@Serializable
+private data class EnsureCompanionResp(
+    val ok: Boolean = false,
+    val error: String = "",
+    val conversation: SupaConversation? = null,
 )
 
 @Serializable
@@ -477,6 +493,24 @@ private data class AiVisitGenReq(
     val action: String = "visit_generate",
     val intent: String,
     @SerialName("plan_id") val planId: String? = null,
+    val stream: Boolean = false,
+)
+
+@Serializable
+data class VisitMatchPreview(
+    @SerialName("target_pet_name") val targetPetName: String = "",
+    @SerialName("target_nickname") val targetNickname: String = "",
+    @SerialName("avatar_slot") val avatarSlot: Int = 0,
+    @SerialName("spot_place") val spotPlace: String = "",
+    val returning: Boolean = false,
+)
+
+@Serializable
+private data class VisitStreamTurn(
+    val round: String = "",
+    val visitor: String = "",
+    val host: String = "",
+    val vibe: String = "",
 )
 
 @Serializable
@@ -916,24 +950,30 @@ fun keyForDrawable(res: Int): String =
     }
 
 fun formatIsoTime(iso: String): String {
-    if (iso.isBlank()) return now("HH:mm")
-    val cleaned =
-        iso.replace(Regex("\\.\\d+"), "")
-            .replace("Z", "+0000")
-            .replace(Regex("([+-]\\d\\d):(\\d\\d)$"), "$1$2")
-    val parser =
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-    val date = runCatching { parser.parse(cleaned) }.getOrNull() ?: return iso.take(16).takeLast(5)
-    val diffMs = System.currentTimeMillis() - date.time
-    val localFmt = SimpleDateFormat("HH:mm", Locale.CHINA)
-    val dayFmt = SimpleDateFormat("MM.dd", Locale.CHINA)
+    if (iso.isBlank()) return ""
+    val normalized =
+        iso.trim()
+            .replace(' ', 'T')
+            .replace(Regex("""([+-]\d{2})$"""), "$1:00")
+            .replace(Regex("""([+-]\d{2})(\d{2})$"""), "$1:$2")
+    val instant =
+        runCatching { java.time.OffsetDateTime.parse(normalized).toInstant() }.getOrNull()
+            ?: runCatching { java.time.Instant.parse(normalized) }.getOrNull()
+            ?: runCatching {
+                java.time.LocalDateTime.parse(normalized.substringBefore(".").take(19))
+                    .atZone(java.time.ZoneOffset.UTC)
+                    .toInstant()
+            }.getOrNull()
+            ?: return iso.take(16).takeLast(5)
+    val diffMs = System.currentTimeMillis() - instant.toEpochMilli()
+    val localZdt = instant.atZone(java.time.ZoneId.systemDefault())
+    val nowZdt = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault())
     return when {
-        diffMs < 60_000L -> "刚刚"
-        diffMs < 86_400_000L -> localFmt.format(date)
-        diffMs < 172_800_000L -> "昨天"
-        else -> dayFmt.format(date)
+        diffMs in -60_000L..60_000L -> "刚刚"
+        localZdt.toLocalDate() == nowZdt.toLocalDate() ->
+            "%02d:%02d".format(localZdt.hour, localZdt.minute)
+        localZdt.toLocalDate() == nowZdt.toLocalDate().minusDays(1) -> "昨天"
+        else -> "%02d.%02d".format(localZdt.monthValue, localZdt.dayOfMonth)
     }
 }
 
@@ -1251,7 +1291,7 @@ object SupabaseStore {
                 )
             }
             val msgsDef = async {
-                getList<SupaMessage>("chat_messages?select=*&order=created_at.asc&limit=400")
+                getList<SupaMessage>("chat_messages?select=*&order=created_at.desc&limit=400").reversed()
             }
             val plansDef = async {
                 getList<SupaPlan>(
@@ -1294,9 +1334,9 @@ object SupabaseStore {
     }
 
     suspend fun fetchMessages(conversationId: String): Result<List<SupaMessage>> = runCatching {
-        getList(
-            "chat_messages?select=*&conversation_id=eq.${enc(conversationId)}&order=created_at.asc&limit=200"
-        )
+        getList<SupaMessage>(
+            "chat_messages?select=*&conversation_id=eq.${enc(conversationId)}&order=created_at.desc&limit=200"
+        ).reversed()
     }
 
     suspend fun fetchConversations(): Result<List<SupaConversation>> = runCatching {
@@ -1494,7 +1534,9 @@ object SupabaseStore {
             }
         }
 
-    private val hotSpotsCache = mutableMapOf<String, List<LbsPoi>>()
+    private val hotSpotsCache = java.util.concurrent.ConcurrentHashMap<String, List<LbsPoi>>()
+    private val poiSearchCache =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<LbsPoi>>>()
 
     suspend fun searchPois(
         keyword: String,
@@ -1504,14 +1546,24 @@ object SupabaseStore {
         strictCity: Boolean = city.isNotBlank(),
     ): Result<List<LbsPoi>> =
         try {
-            if (keyword.isBlank()) Result.success(emptyList())
+            val cleanKw = keyword.trim()
+            val cleanCity = city.trim()
+            if (cleanKw.isBlank()) Result.success(emptyList())
             else {
+                val geoBucket =
+                    if (lat != null && lng != null) "${(lat * 50).toInt()}_${(lng * 50).toInt()}"
+                    else ""
+                val cacheKey = "$cleanKw|$cleanCity|$strictCity|$geoBucket"
+                val now = System.currentTimeMillis()
+                poiSearchCache[cacheKey]?.let { (ts, items) ->
+                    if (now - ts < 300_000L) return Result.success(items)
+                }
                 val raw =
                     callLbsEdge(
                         json.encodeToString(
                             LbsPoiSearchRequest(
-                                keyword = keyword.trim(),
-                                city = city.trim(),
+                                keyword = cleanKw,
+                                city = cleanCity,
                                 strictCity = strictCity,
                                 lat = lat,
                                 lng = lng,
@@ -1520,7 +1572,10 @@ object SupabaseStore {
                     )
                 val parsed = json.decodeFromString<LbsPoiSearchResponse>(raw)
                 if (!parsed.ok && parsed.error.isNotBlank()) Result.failure(IllegalStateException(parsed.error))
-                else Result.success(parsed.items)
+                else {
+                    if (parsed.items.isNotEmpty()) poiSearchCache[cacheKey] = now to parsed.items
+                    Result.success(parsed.items)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -1983,7 +2038,7 @@ object SupabaseStore {
 
     private suspend fun callAiEdge(payload: String): String =
         withContext(Dispatchers.IO) {
-            if (!isConfigured || !isAuthenticated) error("请先登录后使用 DeepSeek AI 能力")
+            if (!isConfigured || !isAuthenticated) error("请先登录后使用智能助手")
             ensureFreshToken()
             val req =
                 Request.Builder()
@@ -2005,15 +2060,31 @@ object SupabaseStore {
             }
             resp.use { r ->
                 val raw = r.body?.string().orEmpty()
-                if (!r.isSuccessful) error(runCatching { json.decodeFromString<AiVisitGenResp>(raw).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: "DeepSeek AI 请求失败 (HTTP ${r.code})")
+                if (!r.isSuccessful) error(runCatching { json.decodeFromString<AiVisitGenResp>(raw).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: "智能助手请求失败 (HTTP ${r.code})")
                 raw
             }
+        }
+
+    suspend fun ensureCompanionConversation(): Result<SupaConversation> =
+        runCatching {
+            val raw = callAiEdge(json.encodeToString(EnsureCompanionReq()))
+            val parsed = json.decodeFromString<EnsureCompanionResp>(raw)
+            if (!parsed.ok || parsed.conversation == null) {
+                error(parsed.error.ifBlank { "专属 AI 会话初始化失败" })
+            }
+            parsed.conversation
         }
 
     suspend fun streamAiChat(
         conversationId: String,
         userText: String,
         activePlanId: String = "",
+        webSearch: Boolean = true,
+        webContext: String = "",
+        cityHint: String = "",
+        planSnapshot: String = "",
+        userLat: Double? = null,
+        userLng: Double? = null,
         onDelta: (String) -> Unit,
     ): Result<AiChatResp> =
         withContext(Dispatchers.IO) {
@@ -2027,6 +2098,12 @@ object SupabaseStore {
                             userText = userText,
                             stream = true,
                             activePlanId = activePlanId,
+                            webSearch = webSearch,
+                            webContext = webContext,
+                            cityHint = cityHint,
+                            planSnapshot = planSnapshot,
+                            userLat = userLat,
+                            userLng = userLng,
                         )
                     )
                 val req =
@@ -2051,7 +2128,7 @@ object SupabaseStore {
                 resp.use { r ->
                     if (!r.isSuccessful) {
                         val err = r.body?.string().orEmpty()
-                        error("DeepSeek 流式响应失败 (HTTP ${r.code}): ${err.take(80)}")
+                        error("回复响应失败 (HTTP ${r.code}): ${err.take(80)}")
                     }
                     val contentType = r.header("Content-Type").orEmpty()
                     if (!contentType.contains("text/event-stream")) {
@@ -2123,7 +2200,7 @@ object SupabaseStore {
     ): Result<AiNlDraftResp> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (!isConfigured || !isAuthenticated) error("请先登录后使用 DeepSeek AI 能力")
+                if (!isConfigured || !isAuthenticated) error("请先登录后使用智能助手")
                 ensureFreshToken()
                 val wantStream = onStep != null
                 val payload =
@@ -2162,7 +2239,7 @@ object SupabaseStore {
                     }
                 }
                 resp.use { r ->
-                    if (!r.isSuccessful) error("DeepSeek AI 请求失败 (HTTP ${r.code})")
+                    if (!r.isSuccessful) error("智能助手请求失败 (HTTP ${r.code})")
                     val ct = r.header("Content-Type").orEmpty()
                     if (!ct.contains("text/event-stream")) {
                         val raw = r.body?.string().orEmpty()
@@ -2210,12 +2287,112 @@ object SupabaseStore {
         parsed
     }
 
-    suspend fun generateVisitCard(intent: String, planId: String? = null): Result<AiVisitGenResp> = runCatching {
-        val raw = callAiEdge(json.encodeToString(AiVisitGenReq(intent = intent.trim(), planId = planId)))
-        val parsed = json.decodeFromString<AiVisitGenResp>(raw)
-        if (!parsed.ok || parsed.card == null) error(parsed.error.ifBlank { "串门卡片生成失败" })
-        parsed
-    }
+    suspend fun generateVisitCard(
+        intent: String,
+        planId: String? = null,
+        onMatch: ((VisitMatchPreview) -> Unit)? = null,
+        onTurn: ((VisitRound, String) -> Unit)? = null,
+    ): Result<AiVisitGenResp> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!isConfigured || !isAuthenticated) error("请先登录后使用智能助手")
+                ensureFreshToken()
+                val wantStream = onMatch != null || onTurn != null
+                val payload =
+                    json.encodeToString(
+                        AiVisitGenReq(
+                            intent = intent.trim(),
+                            planId = planId,
+                            stream = wantStream,
+                        )
+                    )
+                if (!wantStream) {
+                    val raw = callAiEdge(payload)
+                    val parsed = json.decodeFromString<AiVisitGenResp>(raw)
+                    if (!parsed.ok || parsed.card == null) error(parsed.error.ifBlank { "串门卡片生成失败" })
+                    return@runCatching parsed
+                }
+                val req =
+                    Request.Builder()
+                        .url(funcUrl("ai-engine"))
+                        .header("apikey", BuildConfig.SUPABASE_PUBLISHABLE_KEY)
+                        .header("Authorization", "Bearer ${session.accessToken}")
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "text/event-stream")
+                        .post(payload.toRequestBody(jsonMedia))
+                        .build()
+                var resp = aiHttpClient.newCall(req).execute()
+                if (resp.code == 401 && session.refreshToken.isNotBlank()) {
+                    resp.close()
+                    if (refreshSession().isSuccess) {
+                        resp =
+                            aiHttpClient.newCall(
+                                req.newBuilder().header("Authorization", "Bearer ${session.accessToken}").build()
+                            ).execute()
+                    }
+                }
+                resp.use { r ->
+                    val ct = r.header("Content-Type").orEmpty()
+                    if (!r.isSuccessful) {
+                        val errRaw = r.body?.string().orEmpty()
+                        val msg =
+                            runCatching { json.decodeFromString<AiVisitGenResp>(errRaw).error }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "串门暂时未遇到合适的新朋友"
+                        error(msg)
+                    }
+                    if (!ct.contains("text/event-stream")) {
+                        val raw = r.body?.string().orEmpty()
+                        val parsed = json.decodeFromString<AiVisitGenResp>(raw)
+                        if (!parsed.ok || parsed.card == null) error(parsed.error.ifBlank { "串门卡片生成失败" })
+                        return@runCatching parsed
+                    }
+                    val reader = r.body?.charStream()?.buffered() ?: error("串门流响应为空")
+                    var currentEvent = ""
+                    var finalResp: AiVisitGenResp? = null
+                    var errMsg = ""
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        when {
+                            line.startsWith("event:") -> currentEvent = line.removePrefix("event:").trim()
+                            line.startsWith("data:") -> {
+                                val dataStr = line.removePrefix("data:").trim()
+                                when (currentEvent) {
+                                    "match" -> {
+                                        runCatching { json.decodeFromString<VisitMatchPreview>(dataStr) }
+                                            .getOrNull()
+                                            ?.let { onMatch?.invoke(it) }
+                                    }
+                                    "turn" -> {
+                                        runCatching { json.decodeFromString<VisitStreamTurn>(dataStr) }
+                                            .getOrNull()
+                                            ?.let { t ->
+                                                if (t.visitor.isNotBlank() && t.host.isNotBlank()) {
+                                                    onTurn?.invoke(VisitRound(t.round, t.visitor, t.host), t.vibe)
+                                                }
+                                            }
+                                    }
+                                    "done" -> {
+                                        finalResp = runCatching { json.decodeFromString<AiVisitGenResp>(dataStr) }.getOrNull()
+                                    }
+                                    "error" -> {
+                                        errMsg =
+                                            runCatching { json.decodeFromString<AiVisitGenResp>(dataStr).error }
+                                                .getOrNull()
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?: dataStr
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val parsed = finalResp ?: error(errMsg.ifBlank { "这趟溜达没撞见同频旅友" })
+                    if (!parsed.ok || parsed.card == null) error(parsed.error.ifBlank { "串门卡片生成失败" })
+                    parsed
+                }
+            }
+        }
 
     suspend fun extractMemoriesFromMemos(): Result<AiExtractMemoriesResp> = runCatching {
         val raw = callAiEdge(json.encodeToString(AiExtractMemoriesReq()))

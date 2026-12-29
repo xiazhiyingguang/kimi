@@ -473,7 +473,7 @@ Deno.serve(async (req: Request) => {
           ? "如果下雨咱们直接转曲江隐世咖啡或者长安十二时辰，步行几分钟就到，完全不淋雨！"
           : content.includes("几点") || content.includes("时间")
             ? "我觉得下午 16:30 集合最舒服，不早起还能顺手拍蓝调时刻～"
-            : `收到！我也正想聊「${conv.topic || "周末路线"}」，刚刚看腾讯地图算路过去很顺路～`;
+            : `收到！我也正想聊「${conv.topic || "周末路线"}」，看路线顺路过去还挺方便的～`;
         botReply = {
           id: `msg_srv_${Date.now()}_${Math.floor(Math.random() * 900 + 100)}`,
           conversation_id: convId,

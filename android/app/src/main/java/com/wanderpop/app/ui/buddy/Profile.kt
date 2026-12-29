@@ -1,5 +1,17 @@
 package com.wanderpop.app.ui.buddy
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -17,8 +29,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.wanderpop.app.R
@@ -28,7 +42,16 @@ fun Profile(s: Studio) {
     val d = s.data
     val memos = d.memos
     var filter by remember { mutableIntStateOf(0) }
-    Column {
+    Column(
+        Modifier.fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0xffdff4ff),
+                    0.26f to Milk,
+                    1f to Milk,
+                )
+            )
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(top = 6.dp, end = 16.dp),
             horizontalArrangement = Arrangement.End,
@@ -41,52 +64,191 @@ fun Profile(s: Studio) {
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             MyAvatar(82, d.avatarUrl)
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val cityLabel =
                     s.detectedCity.ifBlank {
                         s.cloudUsers.firstOrNull { it.id == s.authUserId }?.homeCity?.ifBlank { "西安" }
                             ?: "西安"
                     }
                 Label(d.user, 22, bold = true, lines = 1)
-                Label("${cityLabel}附近  ·  " + d.bio, 13, Gray, lines = 2)
+                Label("IP：$cityLabel", 12, Leaf, true, lines = 1)
+                Label(d.bio.ifBlank { "这个人很懒，还没写个人签名～" }, 13, Gray, lines = 2)
             }
         }
         val counts = listOf(d.plans.size, d.notes.size, memos.size, d.saved.size)
-        Row(Modifier.padding(16.dp)) {
-            listOf("计划", "笔记照片", "碎碎念", "收藏").forEachIndexed { i, title ->
-                Column(
-                    Modifier.weight(1f).clickable { s.asset = i },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Label(counts[i].toString(), 20, bold = true)
-                    Label(title, 12, Gray)
+        val statLabels = listOf("计划", "笔记照片", "碎碎念", "收藏")
+        val selectedIdx = s.asset.coerceIn(0, 3)
+
+        // 零灰色按压涟漪：丝滑滑动的薄荷青胶囊 + 数字弹跳放大 + 渐变上色动效
+        BoxWithConstraints(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Fog.copy(.72f))
+                .padding(4.dp)
+        ) {
+            val slotWidth = maxWidth / 4
+            val indicatorX by
+                animateDpAsState(
+                    targetValue = slotWidth * selectedIdx,
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.72f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    label = "profileStatSlide",
+                )
+            // 滑动白底薄荷高光胶囊
+            Box(
+                Modifier.offset(x = indicatorX)
+                    .width(slotWidth)
+                    .height(58.dp)
+                    .shadow(3.dp, RoundedCornerShape(16.dp), ambientColor = Pine.copy(.14f), spotColor = Pine.copy(.14f))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White)
+                    .border(1.dp, Lime.copy(.85f), RoundedCornerShape(16.dp))
+            )
+            Row(Modifier.fillMaxWidth()) {
+                statLabels.forEachIndexed { i, title ->
+                    val isSelected = i == selectedIdx
+                    val numScale by
+                        animateFloatAsState(
+                            targetValue = if (isSelected) 1.12f else 0.96f,
+                            animationSpec =
+                                spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                            label = "statNumScale$i",
+                        )
+                    val numLift by
+                        animateDpAsState(
+                            targetValue = if (isSelected) (-1.5).dp else 0.dp,
+                            animationSpec =
+                                spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                            label = "statNumLift$i",
+                        )
+                    val numColor by
+                        animateColorAsState(
+                            if (isSelected) Pine else Ink.copy(.78f),
+                            tween(200),
+                            label = "statNumColor$i",
+                        )
+                    val labelColor by
+                        animateColorAsState(
+                            if (isSelected) Leaf else Gray,
+                            tween(200),
+                            label = "statLabelColor$i",
+                        )
+                    Column(
+                        Modifier.weight(1f)
+                            .height(58.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                s.asset = i
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            Modifier.offset(y = numLift)
+                                .graphicsLayer {
+                                    scaleX = numScale
+                                    scaleY = numScale
+                                }
+                        ) {
+                            Label(counts[i].toString(), 20, numColor, bold = true)
+                        }
+                        Spacer(Modifier.height(1.dp))
+                        Label(title, 11, labelColor, bold = isSelected, lines = 1)
+                    }
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            listOf("我的计划", "笔记与照片", "碎碎念", "收藏").forEachIndexed { i, t ->
-                Column(
-                    Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+
+        // 下方精简滑动荧光指示条（零硬切，与上方胶囊同频联动）
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            val tabW = maxWidth / 4
+            val barW = 28.dp
+            val barX by
+                animateDpAsState(
+                    targetValue = tabW * selectedIdx + (tabW - barW) / 2,
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.72f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    label = "profileUnderlineX",
+                )
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("我的计划", "笔记与照片", "碎碎念", "收藏").forEachIndexed { i, t ->
+                        val isSelected = i == selectedIdx
+                        val textColor by
+                            animateColorAsState(
+                                if (isSelected) Pine else Gray,
+                                tween(180),
+                                label = "tabTextColor$i",
+                            )
+                        val textScale by
+                            animateFloatAsState(
+                                if (isSelected) 1.04f else 1f,
+                                spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                label = "tabTextScale$i",
+                            )
+                        Box(
+                            Modifier.weight(1f)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    s.asset = i
+                                }
+                                .padding(top = 4.dp, bottom = 7.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            s.asset = i
+                            Box(
+                                Modifier.graphicsLayer {
+                                    scaleX = textScale
+                                    scaleY = textScale
+                                }
+                            ) {
+                                Label(t, 13, textColor, bold = isSelected, lines = 1)
+                            }
                         }
-                        .padding(vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Label(t, 14, if (i == s.asset) Ink else Gray, true)
-                    Spacer(
-                        Modifier.size(28.dp, 4.dp)
-                            .background(if (s.asset == i) Lime else Color.Transparent, CircleShape)
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(3.5.dp)) {
+                    Box(
+                        Modifier.offset(x = barX)
+                            .width(barW)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(Pine)
                     )
                 }
             }
         }
-        when (s.asset) {
+        HorizontalDivider(color = Hairline)
+        AnimatedContent(
+            targetState = selectedIdx,
+            transitionSpec = {
+                val forward = targetState > initialState
+                (slideInHorizontally(tween(220)) { if (forward) it / 8 else -it / 8 } +
+                    fadeIn(tween(200)))
+                    .togetherWith(
+                        slideOutHorizontally(tween(180)) { if (forward) -it / 10 else it / 10 } +
+                            fadeOut(tween(160))
+                    )
+            },
+            label = "profileAssetContent",
+        ) { activeAsset ->
+        when (activeAsset) {
             0 -> {
                 var showImportCode by remember { mutableStateOf(false) }
                 var checklistPlanId by remember { mutableStateOf<String?>(null) }
@@ -134,9 +296,13 @@ fun Profile(s: Studio) {
                         val totalDays = plan.days.coerceAtLeast(1)
                         val nights = (totalDays - 1).coerceAtLeast(0)
                         val totalBooked = remember(stops) { stops.count { it.booked } }
+                        val rawCover = plan.coverKey.ifBlank { stops.firstOrNull()?.coverKey ?: "art_xian" }
                         val coverRes =
-                            if (plan.title == "西安 · 追着晚霞逛长安") R.drawable.xian_sunset
-                            else drawableForKey(plan.coverKey.ifBlank { stops.firstOrNull()?.coverKey ?: "art_xian" })
+                            when {
+                                plan.title == "西安 · 追着晚霞逛长安" -> R.drawable.xian_sunset
+                                plan.title.contains("西安") && rawCover == "art_coast" -> R.drawable.xian_sunset
+                                else -> drawableForKey(rawCover)
+                            }
                         Column(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(20.dp))
@@ -166,12 +332,13 @@ fun Profile(s: Studio) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             if (countdown != null) {
                                                 Tag(countdown, Color.White.copy(.94f), Pine)
+                                            } else {
+                                                Tag(
+                                                    plan.status,
+                                                    if (plan.status == "已完成") Fog else Lime,
+                                                    Ink,
+                                                )
                                             }
-                                            Tag(
-                                                plan.status,
-                                                if (plan.status == "已完成") Fog else Lime,
-                                                Ink,
-                                            )
                                             Tag("${totalDays}天${nights}晚", Color.White.copy(.9f), Ink)
                                         }
                                         Box(
@@ -351,6 +518,7 @@ fun Profile(s: Studio) {
                     itemsIndexed(memos) { i, m -> MemoCard(s, i, m) }
                 }
             else -> Wall(s, s.allKnownEntries().filter { it.id in d.saved || it.place in d.saved })
+        }
         }
     }
 }

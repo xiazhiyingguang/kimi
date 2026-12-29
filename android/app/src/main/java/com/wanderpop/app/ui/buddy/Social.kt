@@ -1,6 +1,11 @@
 package com.wanderpop.app.ui.buddy
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,6 +44,7 @@ fun Mascot(modifier: Modifier, moving: Boolean = false, action: () -> Unit) {
             infiniteRepeatable(tween(if (moving) 380 else 1600), RepeatMode.Reverse),
             label = "浮动",
         )
+    val myPetStyle = petStyleFor(-1)
     Box(
         modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -56,10 +62,14 @@ fun Mascot(modifier: Modifier, moving: Boolean = false, action: () -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
+        // 绿帽兔兔专属青团绿光环（不受全局蓝色系影响）
         Box(
             Modifier.fillMaxWidth(.8f)
                 .fillMaxHeight(.73f)
-                .background(Brush.verticalGradient(listOf(Mint, Lime)), CircleShape)
+                .background(
+                    Brush.verticalGradient(listOf(myPetStyle.bgSoft, myPetStyle.bgGlow)),
+                    CircleShape,
+                )
         )
         Image(
             painterResource(R.drawable.buddy),
@@ -93,6 +103,8 @@ fun Visits(s: Studio) {
         if (filter == 2) s.incomingVisits else s.cloudVisitCards.filter {
             it.status != "skipped" && (it.status == "tried") == (filter == 1)
         }
+    val returningUpdates = remember(s.petEncounters, s.cloudPosts, s.data.plans) { s.returningPetUpdates() }
+    LaunchedEffect(Unit) { s.clearUnseenOrganicVisits() }
     LaunchedEffect(filter) { if (filter == 2) s.refreshIncomingVisits() }
     LaunchedEffect(s.progress) { if (s.progress != "") filter = 0 }
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -102,8 +114,8 @@ fun Visits(s: Studio) {
         LazyColumn(contentPadding = PaddingValues(bottom = 22.dp)) {
             item {
                 Bar("串门") {
-                    Tool(Icons.Rounded.Refresh, "同步串门卡片") { s.refreshFromCloud(false) }
-                    Action("串门记录", bg = Color.White) { s.sheet = "串门记录" }
+                    Tool(Icons.Rounded.Refresh, "同步串门明信片") { s.refreshFromCloud(false) }
+                    Action("溜达记录", bg = Color.White) { s.sheet = "串门记录" }
                 }
                 if (compact) {
                     Row(
@@ -115,7 +127,7 @@ fun Visits(s: Studio) {
                             s.sheet = "宠物"
                         }
                         if (s.progress.isEmpty())
-                            Action("出去串门  ↗", Modifier.weight(1.4f), Ink) { s.sheet = "意图" }
+                            Action("出去溜达  ↗", Modifier.weight(1.4f), Ink) { s.sheet = "意图" }
                         else Label(s.progress, 13, Leaf, true, Modifier.weight(1.4f))
                     }
                 } else
@@ -124,8 +136,8 @@ fun Visits(s: Studio) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Tag(
-                            if (s.progress != "") "在外面和新朋友聊天…"
-                            else s.stage.ifBlank { "在家发呆中，点我出去串门吧！" },
+                            if (s.progress != "") s.liveEncounter.statusLine.ifBlank { "在外面和新朋友闲聊中…" }
+                            else s.stage.ifBlank { "在家发呆中，点我出去溜达吧！" },
                             Color.White,
                             Ink,
                         )
@@ -135,22 +147,93 @@ fun Visits(s: Studio) {
                             }
                         }
                         if (s.progress == "")
-                            Action("出去串门  ↗", Modifier.width(160.dp), Ink) { s.sheet = "意图" }
-                        else Label(s.progress, 14, Leaf, true, Modifier.padding(14.dp))
+                            Action("出去溜达  ↗", Modifier.width(160.dp), Ink) { s.sheet = "意图" }
+                        else Label("可以随时切去逛地图，溜达完会提醒你～", 12, Gray, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp))
                     }
+
+                // 实时围观剧场：展示宠物正在进行的弹性动态聊天（SSE 流式逐轮冒出）
+                if (s.liveEncounter.active) {
+                    LiveEncounterTheaterCard(s, s.liveEncounter)
+                }
+
+                // 溜达趣闻 / 礼貌溜走小纸条（不合拍也不弹冷冰冰报错，而是可爱小记）
+                if (filter == 0 && s.strollAnecdotes.isNotEmpty()) {
+                    val latest = s.strollAnecdotes.first()
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(petStyleFor(-1).bgSoft)
+                            .border(1.dp, petStyleFor(-1).bgGlow, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Face(-1, size = 30)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Label(latest.moodLabel, 11, petStyleFor(-1).accent, true)
+                            Label(latest.text, 12, Ink)
+                        }
+                        IconButton(
+                            onClick = { s.dismissAnecdote(latest.id) },
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, "收起小记", Modifier.size(15.dp), Gray)
+                        }
+                    }
+                }
+
+                // 老友二次偶遇动态：以前聊过的宠物主人有同城新笔记或新动态时自然浮现
+                if (filter == 0 && returningUpdates.isNotEmpty()) {
+                    Column(
+                        Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        returningUpdates.forEach { upd ->
+                            val st = petStyleFor(upd.avatarSlot)
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.White)
+                                    .border(1.dp, st.bgGlow.copy(.7f), RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        if (upd.relatedEntry != null) s.read(upd.relatedEntry)
+                                        else s.openPeerProfile(upd.peerUserId)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Face(upd.avatarSlot, size = 34)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Tag("老友动态", st.bgSoft, st.accent)
+                                        Label("${upd.peerPetName} · ${upd.peerNickname}", 12, Ink, true, lines = 1)
+                                    }
+                                    Label(upd.message, 12, Gray, lines = 2)
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), st.accent)
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Label(
-                        if (filter == 2) "来访战报" else "串门卡片",
+                        if (filter == 2) "上门来做客" else "带回的明信片",
                         headingSize,
                         bold = true,
                         modifier = Modifier.weight(1f),
                         lines = 1,
                     )
                     Row(Modifier.background(Fog, CircleShape).padding(3.dp)) {
-                        listOf("待查看", "已聊过", "来访").forEachIndexed { i, t ->
+                        listOf("新偶遇", "已聊过", "来访").forEachIndexed { i, t ->
                             Label(
                                 t,
                                 12,
@@ -166,12 +249,85 @@ fun Visits(s: Studio) {
                 }
                 if (cards.isEmpty())
                     Label(
-                        if (filter == 2) s.incomingVisitError.ifBlank { "还没有来访记录" } else if (s.cloudSyncing) "正在同步串门卡片…" else "还没有卡片，去串个门吧",
+                        if (filter == 2) s.incomingVisitError.ifBlank { "还没有小伙伴上门来做客" } else if (s.cloudSyncing) "正在整理明信片…" else "还没有新明信片，点上面放${s.data.pet}出去溜达一圈吧",
                         color = Gray,
                         modifier = Modifier.padding(16.dp),
                     )
             }
             items(cards, key = { it.id }) { card -> VisitCard(s, card, incoming = filter == 2) }
+        }
+    }
+}
+
+@Composable
+private fun LiveEncounterTheaterCard(s: Studio, live: LiveEncounterState) {
+    val peerStyle = petStyleFor(live.avatarSlot)
+    Column(
+        Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            .fillMaxWidth()
+            .shadow(6.dp, RoundedCornerShape(20.dp), spotColor = Pine.copy(.14f))
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .border(1.2.dp, Pine.copy(.35f), RoundedCornerShape(20.dp))
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Face(-1, size = 32)
+            if (live.targetPetName.isNotBlank()) {
+                Icon(Icons.Rounded.SyncAlt, null, Modifier.size(16.dp), peerStyle.accent)
+                Face(live.avatarSlot, size = 32)
+            } else {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Pine)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Label(
+                    if (live.targetPetName.isNotBlank())
+                        "${s.data.pet} 正在和「${live.targetPetName}」闲聊"
+                    else
+                        "${s.data.pet} 正在溜达中…",
+                    14,
+                    Ink,
+                    true,
+                    lines = 1,
+                )
+                Label(live.statusLine.ifBlank { "正在寻找气味相投的小伙伴…" }, 11, Gray, lines = 1)
+            }
+            Tag(if (live.returning) "重逢现场" else "现场围观", Mint, Pine)
+        }
+        if (live.turns.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Wash)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                live.turns.forEach { t ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                        Face(-1, size = 20)
+                        Box(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(4.dp, 12.dp, 12.dp, 12.dp))
+                                .background(Color.White)
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) { Label(t.visitor, 12, Ink) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                        Box(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(12.dp, 4.dp, 12.dp, 12.dp))
+                                .background(peerStyle.bgSoft)
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) { Label(t.host, 12, Ink) }
+                        Face(live.avatarSlot, size = 20)
+                    }
+                }
+            }
         }
     }
 }
@@ -186,124 +342,382 @@ private fun PetBadge(name: String, id: String, size: Int) {
 
 @Composable
 fun VisitCard(s: Studio, card: SupaVisitCard, incoming: Boolean = false) {
-    val slot = card.avatarSlot.coerceIn(0, 3)
-    var expanded by remember(card.id) { mutableStateOf(false) }
+    var showDimensions by remember(card.id) { mutableStateOf(false) }
+    var showFullDialogue by remember(card.id) { mutableStateOf(false) }
     val peerId = if (incoming) card.ownerUserId else card.targetUserId
     val peerName = if (incoming) card.visitorNickname else card.targetNickname
     val peerPet = if (incoming) card.visitorPetName else card.targetPetName
     val peer = s.cloudUsers.firstOrNull { it.id == peerId }
+    val peerSlot =
+        resolvePetSlot(
+            avatarKey = peer?.avatarKey.orEmpty(),
+            avatarSlot = card.avatarSlot,
+            fallbackSeed = peerId.ifBlank { peerPet },
+        )
+    val peerStyle = petStyleFor(peerSlot)
+    val myStyle = petStyleFor(-1)
     val visitorPet = if (incoming) card.visitorPetName else s.data.pet
     val hostPet = if (incoming) s.data.pet else card.targetPetName
+    val visitorSlot = if (incoming) peerSlot else -1
+    val hostSlot = if (incoming) -1 else peerSlot
+    val returning = !incoming && s.isReturningPeer(peerId)
+    val warmVibe = remember(card.id, returning) { OrganicVisitFormatter.warmVibeLabel(card, returning) }
+    val storyLead = remember(card.id, incoming, returning, s.data.pet) {
+        OrganicVisitFormatter.organicStoryLead(card, s.data.pet, incoming, returning)
+    }
+
     Column(
         Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
             .fillMaxWidth()
-            .shadow(7.dp, Round, spotColor = Leaf.copy(.19f), ambientColor = Gray.copy(.16f))
-            .clip(Round)
+            .shadow(8.dp, RoundedCornerShape(22.dp), spotColor = peerStyle.accent.copy(.18f), ambientColor = Gray.copy(.14f))
+            .clip(RoundedCornerShape(22.dp))
             .background(Color.White)
-            .border(1.dp, Color(0xffe1e5da), Round)
-            .padding(bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .border(1.dp, peerStyle.bgGlow.copy(.75f), RoundedCornerShape(22.dp))
     ) {
-        Row(
+        // 1. 视觉优先：顶部实景明信片头图 + 双萌宠头像 + 契合度浮动徽章
+        Box(
             Modifier.fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(if (card.matchScore >= 88) Mint else tones[slot], Color.White)
-                    )
-                )
-                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .height(156.dp)
         ) {
-            Face(size = 46)
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Label(if (card.matchDimensions.isEmpty()) "历史串门记录" else card.matchBadge, 15, if (card.matchScore >= 65) Leaf else Ink, true)
-                val subtitleSuffix =
-                    if (card.matchDimensions.isNotEmpty() && card.distanceLabel.isNotBlank()) " · ${card.distanceLabel}"
-                    else ""
+            Photo(
+                drawableForKey(card.spotCoverKey),
+                Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier.fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(.18f),
+                            0.45f to Color.Black.copy(.12f),
+                            1f to Ink.copy(.82f),
+                        )
+                    )
+            )
+            // 左上：去考卷化的温暖默契徽章（不再赤裸显示 92% 考分，点一下仍可看「为什么推荐 TA」）
+            Row(
+                Modifier.align(Alignment.TopStart)
+                    .padding(12.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(.94f))
+                    .clickable(enabled = card.matchDimensions.isNotEmpty()) {
+                        showDimensions = !showDimensions
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), peerStyle.accent)
                 Label(
-                    "${peerPet}（${peerName}）$subtitleSuffix",
+                    if (card.matchDimensions.isEmpty()) "旅途明信片" else warmVibe,
                     12,
-                    Gray,
+                    peerStyle.accent,
+                    true,
                     lines = 1,
                 )
             }
-            Box(Modifier.clickable { s.openPeerProfile(peerId) }) {
-                val avatar = peer?.avatarUrl.orEmpty().ifBlank { if (incoming) "" else card.targetAvatarUrl }
-                if (avatar.isNotBlank()) MyAvatar(44, avatar)
-                else PetBadge(peerPet, peerId, 44)
+            // 右上：同城 / 距离小标
+            if (card.matchDimensions.isNotEmpty() && card.distanceLabel.isNotBlank()) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .clip(CircleShape)
+                        .background(Ink.copy(.52f))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Label(card.distanceLabel, 11, Color.White, true, lines = 1)
+                }
+            }
+            // 底部：双萌宠合照 + 昵称 + 共同想去话题
+            Row(
+                Modifier.align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.width(78.dp).height(46.dp)) {
+                    Box(Modifier.align(Alignment.CenterStart)) {
+                        Face(-1, size = 44)
+                    }
+                    Box(
+                        Modifier.align(Alignment.CenterEnd)
+                            .clickable { s.openPeerProfile(peerId) }
+                    ) {
+                        Face(peerSlot, size = 44)
+                    }
+                }
+                Column(
+                    Modifier.weight(1f).clickable { s.openPeerProfile(peerId) },
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Label("$peerPet · $peerName", 16, Color.White, true, lines = 1)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Icons.Rounded.Place, null, Modifier.size(13.dp), peerStyle.bgGlow)
+                        Label(card.topic.ifBlank { "聊聊旅行计划" }, 12, Color.White.copy(.92f), lines = 1)
+                    }
+                }
             }
         }
-        Row(
-            Modifier.padding(horizontal = 14.dp).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (card.matchDimensions.isNotEmpty()) card.tags.forEach { Tag(it, Fog, Leaf) }
-        }
-        if (card.matchDimensions.isNotEmpty()) {
-            Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                card.matchDimensions.forEach { dimension ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Label(dimension.label, 12, Gray, modifier = Modifier.width(65.dp))
-                        LinearProgressIndicator(progress = { (dimension.points.toFloat() / dimension.max.coerceAtLeast(1)).coerceIn(0f, 1f) }, modifier = Modifier.weight(1f).height(5.dp), color = Leaf, trackColor = Fog)
-                        Label("${dimension.points}/${dimension.max}", 11, Gray, modifier = Modifier.padding(start = 8.dp))
+            // 2. 宠物视角的一句话偶遇手账（自然讲故事，而不是冰冷打分报告）
+            Label(storyLead, 14, Ink, true)
+
+            // 精简亮点标签 + 折叠式「为什么推荐 TA ⌄」（把后台打分藏回底层）
+            if (card.matchDimensions.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        card.tags.take(3).forEach { Tag(it, peerStyle.bgSoft, peerStyle.accent) }
                     }
-                    Label(dimension.detail, 11, Gray)
+                    Row(
+                        Modifier.clip(CircleShape)
+                            .background(Wash)
+                            .clickable { showDimensions = !showDimensions }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Label(if (showDimensions) "收起" else "推荐理由", 11, Leaf, true, lines = 1)
+                        Icon(
+                            if (showDimensions) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            null,
+                            Modifier.size(14.dp),
+                            Leaf,
+                        )
+                    }
                 }
-                Label(card.recommendation, 13, Leaf, true)
-                if (!incoming) {
-                    if (card.intent.isNotBlank()) Label("任务 · ${card.intent}", 12, Gray)
-                    card.boundPlanId?.let { id ->
-                        s.data.plans.firstOrNull { it.id == id }?.let { plan ->
-                            Label("绑定行程 · ${plan.title}", 12, Gray)
+
+                // 渐进式展开：点击「详情」或左上角「契合度」才展开五维进度条与绑定行程
+                AnimatedVisibility(
+                    visible = showDimensions,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Milk)
+                            .border(0.8.dp, Hairline, RoundedCornerShape(14.dp))
+                            .padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        card.matchDimensions.forEach { dimension ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Label(dimension.label, 12, Ink, true, modifier = Modifier.width(56.dp))
+                                LinearProgressIndicator(
+                                    progress = { (dimension.points.toFloat() / dimension.max.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                    modifier = Modifier.weight(1f).height(5.dp).clip(CircleShape),
+                                    color = peerStyle.accent,
+                                    trackColor = peerStyle.bgSoft,
+                                )
+                                Label("${dimension.points}/${dimension.max}", 11, Gray, modifier = Modifier.padding(start = 8.dp))
+                            }
+                            if (dimension.detail.isNotBlank()) {
+                                Label(dimension.detail, 11, Gray)
+                            }
+                        }
+                        if (!incoming && card.boundPlanId != null) {
+                            s.data.plans.firstOrNull { it.id == card.boundPlanId }?.let { plan ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Map, null, Modifier.size(13.dp), peerStyle.accent)
+                                    Label("关联行程：${plan.title}", 11, peerStyle.accent, true)
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        Column(
-            Modifier.padding(horizontal = 14.dp).fillMaxWidth().background(Milk, RoundedCornerShape(15.dp)).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+
+            // 3. 轻量双宠对话气泡预览（2 个小气泡 + 精致行内展开链接，取代冗长文本块和大白按钮）
             val first = card.dialogue.firstOrNull()
-            if (!expanded || card.dialogue.isEmpty()) {
-                Label("$visitorPet  ${first?.visitor ?: card.petOpening}", 13)
-                Label("$hostPet  ${first?.host ?: card.targetReply}", 13)
-            } else {
-                card.dialogue.forEachIndexed { index, round ->
-                    if (index > 0) HorizontalDivider(color = Fog)
-                    Label("第 ${index + 1} 轮 · ${round.round}", 12, Leaf, true)
-                    Label("$visitorPet  ${round.visitor}", 13)
-                    Label("$hostPet  ${round.host}", 13)
+            val previewVisitor = first?.visitor ?: card.petOpening
+            val previewHost = first?.host ?: card.targetReply
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(peerStyle.bgSoft.copy(.42f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                // 对话气泡 1
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Face(visitorSlot, size = 24)
+                    Box(
+                        Modifier.weight(1f)
+                            .clip(RoundedCornerShape(4.dp, 13.dp, 13.dp, 13.dp))
+                            .background(Color.White)
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Label(
+                            previewVisitor,
+                            12,
+                            Ink,
+                            lines = if (showFullDialogue) Int.MAX_VALUE else 2,
+                        )
+                    }
+                }
+                // 对话气泡 2
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(
+                        Modifier.weight(1f)
+                            .clip(RoundedCornerShape(13.dp, 4.dp, 13.dp, 13.dp))
+                            .background(peerStyle.bgSoft)
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Label(
+                            previewHost,
+                            12,
+                            Ink,
+                            lines = if (showFullDialogue) Int.MAX_VALUE else 2,
+                        )
+                    }
+                    Face(hostSlot, size = 24)
+                }
+
+                // 更多轮次对话（点击轻量链接平滑展开）
+                AnimatedVisibility(
+                    visible = showFullDialogue && card.dialogue.size > 1,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        card.dialogue.drop(1).forEachIndexed { idx, round ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                HorizontalDivider(Modifier.weight(1f), color = peerStyle.bgGlow.copy(.5f))
+                                Label(OrganicVisitFormatter.cleanRoundLabel(round.round, idx + 1), 10, peerStyle.accent, true)
+                                HorizontalDivider(Modifier.weight(1f), color = peerStyle.bgGlow.copy(.5f))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top) {
+                                Face(visitorSlot, size = 22)
+                                Box(
+                                    Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(4.dp, 12.dp, 12.dp, 12.dp))
+                                        .background(Color.White)
+                                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                                ) { Label(round.visitor, 12, Ink) }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top) {
+                                Box(
+                                    Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(12.dp, 4.dp, 12.dp, 12.dp))
+                                        .background(peerStyle.bgSoft)
+                                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                                ) { Label(round.host, 12, Ink) }
+                                Face(hostSlot, size = 22)
+                            }
+                        }
+                    }
+                }
+
+                if (card.dialogue.size > 1 || previewVisitor.length > 34 || previewHost.length > 34) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { showFullDialogue = !showFullDialogue }
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Label(
+                            if (showFullDialogue) "收起闲聊"
+                            else "看完整闲聊（${card.dialogue.size.coerceAtLeast(1)} 段）",
+                            11,
+                            peerStyle.accent,
+                            true,
+                        )
+                        Icon(
+                            if (showFullDialogue) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.ChevronRight,
+                            null,
+                            Modifier.size(15.dp),
+                            peerStyle.accent,
+                        )
+                    }
                 }
             }
-            if (card.dialogue.isNotEmpty()) {
-                Action(
-                    if (expanded) "收起分身试探实录" else "展开分身试探实录 · ${card.dialogue.size} 轮",
-                    bg = Color.White,
-                ) { expanded = !expanded }
+
+            // 4. 低门槛破冰操作栏：支持直接围绕「共同想去的地点」自然搭话！
+            if (!incoming) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.height(42.dp)
+                            .clip(CircleShape)
+                            .background(Wash)
+                            .clickable { s.skipVisitCard(card) }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Label("略过", 13, Gray, true)
+                    }
+                    if (card.spotPlace.isNotBlank()) {
+                        Row(
+                            Modifier.height(42.dp)
+                                .clip(CircleShape)
+                                .background(Mint)
+                                .clickable { s.openSpotIcebreaker(card) }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Place, null, Modifier.size(15.dp), Pine)
+                            Label("我也想去", 13, Pine, true, lines = 1)
+                        }
+                    }
+                    Row(
+                        Modifier.weight(1f)
+                            .height(42.dp)
+                            .clip(CircleShape)
+                            .background(Pine)
+                            .clickable { s.openVisitTrialChat(card) }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.ChatBubbleOutline, null, Modifier.size(16.dp), Color.White)
+                        Spacer(Modifier.width(5.dp))
+                        Label(
+                            if (s.socialOpening) "准备中…" else "和 $peerPet 聊聊",
+                            13,
+                            Color.White,
+                            true,
+                            lines = 1,
+                        )
+                    }
+                }
+            } else {
+                Label("分身已热情接待 · ${card.createdAt.take(10)}", 11, Gray)
             }
         }
-        Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Photo(
-                drawableForKey(card.spotCoverKey),
-                Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)),
-            )
-            Label(
-                card.topic,
-                14,
-                bold = true,
-                modifier = Modifier.padding(start = 10.dp),
-                lines = 1,
-            )
-        }
-        HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Fog)
-        if (!incoming) Row(
-            Modifier.padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Action("礼貌略过", bg = Fog) { s.skipVisitCard(card) }
-            Action(if (s.socialOpening) "正在准备…" else "先和 TA 的宠物聊聊", Modifier.weight(1f)) { s.openVisitTrialChat(card) }
-        } else Label("分身已接待 · ${card.createdAt.take(10)}", 12, Gray, modifier = Modifier.padding(horizontal = 14.dp))
     }
 }
 
@@ -311,9 +725,16 @@ fun VisitCard(s: Studio, card: SupaVisitCard, incoming: Boolean = false) {
 fun ConvAvatar(conv: SupaConversation, size: Int = 54) {
     when {
         conv.kind == "companion" -> Face(-1, size)
-        conv.kind == "pet_trial" -> PetBadge(conv.title, conv.peerUserId.orEmpty(), size)
+        conv.kind == "pet_trial" -> {
+            val slot = resolvePetSlot(conv.avatarKey, conv.avatarSlot, conv.peerUserId.orEmpty().ifBlank { conv.title })
+            Face(slot, size)
+        }
         conv.avatarKey.startsWith("visitor_") ->
             Face(conv.avatarKey.removePrefix("visitor_").toIntOrNull()?.coerceIn(0, 3) ?: 0, size)
+        conv.avatarKey.isBlank() || conv.avatarKey == "buddy" -> {
+            val slot = resolvePetSlot(conv.avatarKey, conv.avatarSlot, conv.peerUserId.orEmpty().ifBlank { conv.title })
+            Face(slot, size)
+        }
         else -> Photo(drawableForKey(conv.avatarKey), Modifier.size(size.dp).clip(CircleShape))
     }
 }
@@ -623,20 +1044,39 @@ fun PeerProfile(s: Studio) {
 @Composable
 fun ChatRow(s: Studio, conv: SupaConversation) {
     val lastMsg = s.messagesFor(conv.id).lastOrNull()
-    val preview =
+    val rawPreview =
         when {
             lastMsg != null && conv.kind == "group" && !lastMsg.isMine ->
                 "${lastMsg.senderName}：${lastMsg.content}"
             lastMsg != null -> lastMsg.content
             else -> conv.lastMessagePreview.ifBlank { conv.topic }
         }
+    val preview = cleanWpPreview(rawPreview)
     val timeText =
         formatIsoTime(lastMsg?.createdAt?.ifBlank { conv.lastMessageAt } ?: conv.lastMessageAt)
+    val rowPetStyle =
+        when (conv.kind) {
+            "companion" -> petStyleFor(-1)
+            "pet_trial" ->
+                petStyleFor(
+                    resolvePetSlot(
+                        conv.avatarKey,
+                        conv.avatarSlot,
+                        conv.peerUserId.orEmpty().ifBlank { conv.title },
+                    )
+                )
+            else -> null
+        }
     Row(
         Modifier.fillMaxWidth()
             .clip(Round)
-            .background(if (conv.kind == "companion") Mint else Color.White)
-            .clickable { s.openCloudChat(conv.id) }
+            .background(if (conv.kind == "companion") petStyleFor(-1).bgSoft else Color.White)
+            .clickable {
+                if (conv.kind == "companion") {
+                    s.aiFocusPlanId = ""
+                }
+                s.openCloudChat(conv.id)
+            }
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -649,9 +1089,14 @@ fun ChatRow(s: Studio, conv: SupaConversation) {
             ) {
                 Label(conv.title, 16, bold = true, lines = 1, modifier = Modifier.weight(1f, false))
                 when (conv.kind) {
-                    "companion" -> Tag("专属分身", Color.White, Ink)
-                    "pet_trial" -> Tag("AI 试聊", Mint, Ink)
-                    "group" -> Tag("旅友群", Sky, Ink)
+                    "companion" -> Tag("专属分身", Color.White, petStyleFor(-1).accent)
+                    "pet_trial" ->
+                        Tag(
+                            "AI 试聊",
+                            rowPetStyle?.bgSoft ?: Mint,
+                            rowPetStyle?.accent ?: Ink,
+                        )
+                    "group" -> Tag("旅友群", Sky, Leaf)
                 }
             }
             Label(preview, 13, Gray, lines = 1)
@@ -679,6 +1124,19 @@ fun Conversation(s: Studio, voice: Voice) {
     val own = conv.kind == "companion"
     val trial = conv.kind == "pet_trial"
     val group = conv.kind == "group"
+    val chatPetStyle =
+        when {
+            own -> petStyleFor(-1)
+            trial ->
+                petStyleFor(
+                    resolvePetSlot(
+                        conv.avatarKey,
+                        conv.avatarSlot,
+                        conv.peerUserId.orEmpty().ifBlank { conv.title },
+                    )
+                )
+            else -> null
+        }
     val d = s.data
     val messages = s.messagesFor(conv.id)
     var input by remember { mutableStateOf("") }
@@ -717,34 +1175,77 @@ fun Conversation(s: Studio, voice: Voice) {
                 }
             }
         }
+        val peerIsBot =
+            conv.kind == "direct" &&
+                s.cloudUsers.firstOrNull { it.id == conv.peerUserId }?.isBot == true
         if (!own)
             Label(
                 when {
-                    trial -> "AI 试聊（DeepSeek 驱动）· 只分享公开品味，对方本人不会收到消息"
+                    trial -> "宠物试聊 · 只分享公开品味，对方本人不会收到消息"
                     collapsed -> "展开话题 ⌄"
                     group ->
-                        "${conv.subtitle} · ${conv.topic} ${if (s.realtimeConnected) "· ● 实时" else ""}  ⌃"
+                        "${conv.subtitle} · 话题：${conv.topic}${if (s.realtimeConnected) " · ● 在线" else ""}  ⌃"
+                    peerIsBot ->
+                        "体验旅友（模拟互动） · 话题：${conv.topic}  ⌃"
                     else ->
-                        "${conv.subtitle} · 聊聊${conv.topic} ${if (s.realtimeConnected) "· ● 实时" else ""}  ⌃"
+                        "${conv.subtitle} · 话题：${conv.topic}${if (s.realtimeConnected) " · ● 在线" else ""}  ⌃"
                 },
                 12,
-                Ink,
+                if (trial) (chatPetStyle?.accent ?: Ink) else Ink,
                 true,
                 Modifier.fillMaxWidth()
-                    .background(if (trial) Mint else if (group) Sky else Peach)
+                    .background(if (trial) (chatPetStyle?.bgSoft ?: Mint) else if (group) Sky else Peach)
                     .clickable { collapsed = !collapsed }
                     .padding(12.dp),
             )
-        else
-            Label(
-                "DeepSeek 实时驱动 · 已加载你的偏好记忆、雷区与行程上下文",
-                11,
-                Leaf,
-                true,
+        else {
+            val focusedPlan =
+                s.aiFocusPlanId.takeIf { it.isNotBlank() }?.let { fid ->
+                    s.data.plans.firstOrNull { it.id == fid }
+                }
+            Column(
                 Modifier.fillMaxWidth()
-                    .background(Mint)
+                    .background(petStyleFor(-1).bgSoft)
                     .padding(horizontal = 14.dp, vertical = 7.dp),
-            )
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Label(
+                    if (focusedPlan != null)
+                        "已附上行程上下文，仅在你问行程问题时参考 · 点 × 可取消"
+                    else
+                        "可以问我美食去处、实时天气、预算或行程调整",
+                    11,
+                    petStyleFor(-1).accent,
+                    true,
+                    lines = 1,
+                )
+                if (focusedPlan != null) {
+                    Row(
+                        Modifier.clip(CircleShape)
+                            .background(Color.White)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.Map, null, Modifier.size(13.dp), Pine)
+                        Label(
+                            "行程上下文：${focusedPlan.title}（${focusedPlan.dates}）",
+                            11,
+                            Pine,
+                            true,
+                            Modifier.weight(1f, false),
+                            lines = 1,
+                        )
+                        Icon(
+                            Icons.Rounded.Close,
+                            "取消锁定行程",
+                            Modifier.size(14.dp).clickable { s.aiFocusPlanId = "" },
+                            Gray,
+                        )
+                    }
+                }
+            }
+        }
         if (conv.kind == "direct") conv.icebreaker?.let { brief ->
             var briefExpanded by remember(conv.id) { mutableStateOf(true) }
             Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 14.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -806,10 +1307,17 @@ fun Conversation(s: Studio, voice: Voice) {
                                 modifier = Modifier.padding(start = 4.dp, bottom = 3.dp),
                             )
                         }
+                        val (cleanContent, wpMeta) = remember(m.id, m.content) { extractWpContent(m.content) }
+                        val hasRichCards = !wpMeta?.places.isNullOrEmpty() || (wpMeta?.change?.items?.isNotEmpty() == true)
+                        val useMarkdown =
+                            !m.isMine &&
+                                (own || trial || cleanContent.contains("**") || cleanContent.contains("### ") || cleanContent.contains("\n- "))
+                        val msgSources =
+                            (wpMeta?.sources?.takeIf { it.isNotEmpty() } ?: s.messageWebSources[m.id].orEmpty())
                         Column(
-                            Modifier.widthIn(max = 250.dp)
+                            Modifier.widthIn(max = if (hasRichCards) 320.dp else if (useMarkdown) 288.dp else 256.dp)
                                 .background(
-                                    if (m.isMine) Lime else if (trial) Mint else Color.White,
+                                    if (m.isMine) Lime else if (trial) (chatPetStyle?.bgSoft ?: Mint) else Color.White,
                                     RoundedCornerShape(
                                         if (m.isMine) 20.dp else 5.dp,
                                         if (m.isMine) 5.dp else 20.dp,
@@ -820,56 +1328,117 @@ fun Conversation(s: Studio, voice: Voice) {
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Label(m.content, 15)
-                            if (m.audioUrl.isNotBlank()) Playback(m.audioUrl, m.content)
-                            m.placeRef?.let { ref ->
-                                s.findEntry(ref)?.let { e ->
-                                    Column(
-                                        Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Milk)
-                                            .clickable { s.read(e) }
-                                            .padding(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Photo(
-                                            e.image,
-                                            Modifier.fillMaxWidth().height(104.dp).clip(Round),
-                                            e.photos.firstOrNull(),
-                                        )
-                                        Label("📍 ${e.place} · ${e.city}", 13, Ink, true, lines = 1)
-                                        Action(
-                                            if (e.id in d.saved) "已收藏地点" else "收藏地点",
-                                            bg = Color.White,
+                            if (cleanContent.isNotBlank()) {
+                                if (useMarkdown) {
+                                    MarkdownText(
+                                        markdown = cleanContent,
+                                        textColor = Ink,
+                                        accentColor = if (own) petStyleFor(-1).accent else (chatPetStyle?.accent ?: Pine),
+                                        codeBgColor = if (own) petStyleFor(-1).bgSoft else Mint,
+                                        fontSizeSp = 15,
+                                    )
+                                } else {
+                                    Label(cleanContent, 15)
+                                }
+                            }
+                            if (msgSources.isNotEmpty()) {
+                                WebSourcesCard(msgSources)
+                            }
+                            if (m.audioUrl.isNotBlank()) Playback(m.audioUrl, cleanContent)
+                            if (wpMeta != null && wpMeta.places.isNotEmpty()) {
+                                wpMeta.places.forEach { placeCard ->
+                                    WpPlaceCardItem(s, placeCard)
+                                }
+                            } else {
+                                m.placeRef?.let { ref ->
+                                    s.findEntry(ref)?.let { e ->
+                                        Column(
+                                            Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(Milk)
+                                                .clickable { s.read(e) }
+                                                .padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            s.toggleSave(e)
+                                            Photo(
+                                                e.image,
+                                                Modifier.fillMaxWidth().height(104.dp).clip(Round),
+                                                e.photos.firstOrNull(),
+                                            )
+                                            Label("📍 ${e.place} · ${e.city}", 13, Ink, true, lines = 1)
+                                            Action(
+                                                if (e.id in d.saved) "已收藏地点" else "收藏地点",
+                                                bg = Color.White,
+                                            ) {
+                                                s.toggleSave(e)
+                                            }
+                                            Action("＋ 加入我的行程", bg = Color.White) { s.add(e) }
                                         }
-                                        Action("＋ 加入我的行程", bg = Color.White) { s.add(e) }
+                                    }
+                                }
+                            }
+                            val wpChange = wpMeta?.change
+                            if (wpChange != null && wpChange.items.isNotEmpty()) {
+                                if (m.id in s.dismissedAiChangeIds) {
+                                    Label(
+                                        "已忽略这份修改建议 · 点击恢复",
+                                        12,
+                                        Gray,
+                                        modifier =
+                                            Modifier.clip(RoundedCornerShape(8.dp))
+                                                .clickable { s.toggleDismissAiChange(m.id) }
+                                                .padding(vertical = 4.dp),
+                                    )
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        WpTripChangeCard(s, m.id, wpChange, wpMeta.auditScore)
+                                        Label(
+                                            "忽略此建议",
+                                            11,
+                                            Gray,
+                                            modifier =
+                                                Modifier.align(Alignment.End)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { s.toggleDismissAiChange(m.id) }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
                                     }
                                 }
                             }
                             m.planRef?.let { planId ->
-                                val idx =
-                                    d.plans.indexOfFirst { it.id == planId }.takeIf { it >= 0 } ?: 0
-                                Action("查看共创行程", bg = Color.White) {
-                                    s.plan = idx
-                                    s.open("行程详情")
+                                if (wpChange == null) {
+                                    Action("查看对应行程", bg = Color.White) {
+                                        val idx = d.plans.indexOfFirst { it.id == planId }
+                                        if (idx >= 0) {
+                                            s.plan = idx
+                                            s.open("行程详情")
+                                        } else s.hint("这份行程暂未同步或已删除")
+                                    }
                                 }
                             }
-                            if (own && !m.isMine && m.planRef == null && m.placeRef == null && ("行程体检" in m.content || "行程硬伤" in m.content || "记忆洞察" in m.content || "新记忆" in m.content))
+                            if (own && !m.isMine && m.planRef == null && m.placeRef == null && wpChange == null && (cleanContent.contains("体检") || cleanContent.contains("硬伤") || cleanContent.contains("记忆洞察") || cleanContent.contains("新记忆")))
                                 Action(
-                                    if ("体检" in m.content || "硬伤" in m.content || "调整" in m.content)
-                                        "查看行程"
+                                    if (cleanContent.contains("体检") || cleanContent.contains("硬伤") || cleanContent.contains("调整"))
+                                        "查看关联行程"
                                     else "确认或纠偏",
                                     bg = Mint,
                                 ) {
                                     if (
-                                        "体检" in m.content || "硬伤" in m.content || "调整" in m.content
+                                        cleanContent.contains("体检") || cleanContent.contains("硬伤") || cleanContent.contains("调整")
                                     ) {
-                                        s.plan = 0
-                                        s.open("行程详情")
+                                        val targetIdx = d.plans.indexOfFirst { p -> p.id == s.aiFocusPlanId }
+                                            .takeIf { it >= 0 }
+                                            ?: d.plans.indexOfFirst { p -> p.status != "已完成" }
+                                        if (targetIdx >= 0) {
+                                            s.plan = targetIdx
+                                            s.open("行程详情")
+                                        } else s.hint("暂无关联行程，请先在行程页选择")
                                     } else s.open("记忆成长时间轴")
                                 }
+                        }
+                        if (wpMeta != null && wpMeta.followups.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            WpFollowupChips(s, wpMeta.followups)
                         }
                     }
                     if (m.isMine) {
@@ -884,21 +1453,43 @@ fun Conversation(s: Studio, voice: Voice) {
                         ConvAvatar(conv, 38)
                         Spacer(Modifier.width(6.dp))
                         Column(
-                            Modifier.widthIn(max = 250.dp)
+                            Modifier.widthIn(max = 288.dp)
                                 .background(
-                                    if (trial) Mint else Color.White,
+                                    if (trial) (chatPetStyle?.bgSoft ?: Mint) else Color.White,
                                     RoundedCornerShape(5.dp, 20.dp, 20.dp, 20.dp),
                                 )
                                 .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Label(
-                                if (streamingText.isBlank()) "${conv.title} 正在思考…"
-                                else "$streamingText ▍",
-                                15,
-                                if (streamingText.isBlank()) Gray else Ink,
-                            )
-                            Tag("DeepSeek 实时生成中", Mint, Leaf)
+                            if (streamingText.isBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = if (own) petStyleFor(-1).accent else Pine,
+                                    )
+                                    Label(
+                                        s.aiStreamingStage.ifBlank { "${conv.title} 正在思考…" },
+                                        14,
+                                        Gray,
+                                    )
+                                }
+                            } else {
+                                MarkdownText(
+                                    markdown = streamingText,
+                                    textColor = Ink,
+                                    accentColor = if (own) petStyleFor(-1).accent else (chatPetStyle?.accent ?: Pine),
+                                    codeBgColor = if (own) petStyleFor(-1).bgSoft else Mint,
+                                    fontSizeSp = 15,
+                                    isStreaming = true,
+                                )
+                            }
+                            if (s.aiStreamingSources.isNotEmpty()) {
+                                WebSourcesCard(s.aiStreamingSources)
+                            }
                         }
                     }
                 }
@@ -906,19 +1497,50 @@ fun Conversation(s: Studio, voice: Voice) {
         }
         val shortcuts =
             when {
-                own -> listOf("排个出行计划", "查行程硬伤", "整理最近碎碎念")
+                own -> listOf("今日天气与穿衣", "排个出行计划", "查行程硬伤", "整理最近碎碎念")
                 trial && messages.size <= 2 -> listOf("TA 周末爱干嘛？", "TA 最讨厌什么？", "聊聊 TA 的兴趣")
                 group -> listOf("周六几点集合？", "如果下雨怎么调整？")
                 else -> emptyList()
             }
-        if (shortcuts.isNotEmpty()) {
+        if (shortcuts.isNotEmpty() || own) {
             Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (own) {
+                    Row(
+                        Modifier.clip(CircleShape)
+                            .background(if (s.aiWebSearchEnabled) Pine else Color.White)
+                            .border(
+                                1.dp,
+                                if (s.aiWebSearchEnabled) Pine else Hairline,
+                                CircleShape,
+                            )
+                            .clickable { s.toggleAiWebSearch() }
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Language,
+                            "实时检索",
+                            Modifier.size(14.dp),
+                            if (s.aiWebSearchEnabled) Color.White else Gray,
+                        )
+                        Label(
+                            if (s.aiWebSearchEnabled) "实时检索·按需" else "实时检索·关",
+                            12,
+                            if (s.aiWebSearchEnabled) Color.White else Gray,
+                            true,
+                        )
+                    }
+                }
                 shortcuts.forEach { text ->
                     Action(text, bg = Color.White) {
-                        if (text == "排个出行计划") s.open("创建计划") else s.sendCloudMessage(text)
+                        if (text == "排个出行计划") s.open("创建计划")
+                        else if (text == "今日天气与穿衣") s.sendCloudMessage("帮我查一下今天当地实时天气和穿衣、出行建议")
+                        else s.sendCloudMessage(text)
                     }
                 }
             }
@@ -936,7 +1558,7 @@ fun Conversation(s: Studio, voice: Voice) {
                 input,
                 { input = it },
                 Modifier.weight(1f),
-                placeholder = { Text("实时消息…") },
+                placeholder = { Text("说点什么…") },
                 shape = Round,
                 maxLines = 4,
                 colors =

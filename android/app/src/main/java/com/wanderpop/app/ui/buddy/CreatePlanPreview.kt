@@ -225,7 +225,7 @@ internal fun PreviewPage(
                         )
                         Label(
                             if (loadingRoute) "$badge · 算路中…"
-                            else if (activeRoute != null) "$badge · $modeLabel ${activeRoute.totalDurationMinutes}分"
+                            else if (activeRoute != null) "$badge · 当日$modeLabel ${activeRoute.totalDurationMinutes}分钟"
                             else badge,
                             12,
                             Ink,
@@ -279,7 +279,7 @@ internal fun PreviewPage(
                                 .padding(horizontal = 11.dp, vertical = 9.dp)
                         ) {
                             Label(
-                                if (auditing) "复检…" else "${audit?.score ?: 100}分",
+                                if (auditing) "复检…" else "顺畅度 ${audit?.score ?: 100}分",
                                 13,
                                 if ((audit?.hardCount ?: 0) > 0) Red else Pine,
                                 true,
@@ -358,7 +358,7 @@ internal fun PreviewPage(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Label(
-                                        if (ob != null) "约 ¥${ob.estimatedCostPerDayCny}/天 · 日均 ~${ob.estimatedStepsPerDay} 步 · 在途 ${ob.totalTravelMin} 分"
+                                        if (ob != null) "约 ¥${ob.estimatedCostPerDayCny}/天 · 日均 ~${ob.estimatedStepsPerDay} 步 · 全程在途 ${ob.totalTravelMin} 分钟"
                                         else audit?.summary.orEmpty(),
                                         12,
                                         Pine,

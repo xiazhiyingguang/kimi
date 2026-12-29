@@ -389,13 +389,7 @@ fun TransportModeSheet(
                         .background(Ink)
                         .clickable {
                             onSelectMode(selected)
-                            val uri =
-                                Uri.parse(
-                                    "geo:${dest.lat},${dest.lng}?q=${dest.lat},${dest.lng}(${Uri.encode(dest.name)})"
-                                )
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                            }
+                            launchExternalNavigation(context, dest.lat, dest.lng, dest.name, selected)
                             onDismiss()
                         },
                     verticalAlignment = Alignment.CenterVertically,
@@ -411,10 +405,10 @@ fun TransportModeSheet(
 
 fun modePolylineColor(mode: String): Int =
     when (mode) {
-        "bicycling" -> 0xff0e7c7b.toInt()
+        "bicycling" -> 0xff0ea5e9.toInt()
         "transit" -> 0xff1e6091.toInt()
-        "driving", "taxi" -> 0xffd97706.toInt()
-        else -> 0xff224f40.toInt()
+        "driving", "taxi" -> 0xfff59e0b.toInt()
+        else -> 0xff1893f6.toInt()
     }
 
 fun buildDayMixedRouteSegments(
@@ -553,11 +547,7 @@ fun FocusedStopMapCard(
             Modifier.clip(CircleShape)
                 .background(Pine)
                 .clickable {
-                    val uri =
-                        Uri.parse(
-                            "geo:${stop.lat},${stop.lng}?q=${stop.lat},${stop.lng}(${Uri.encode(stop.name)})"
-                        )
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                    launchExternalNavigation(context, stop.lat, stop.lng, stop.name, stop.legMode.ifBlank { "driving" })
                 }
                 .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

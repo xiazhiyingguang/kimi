@@ -24,9 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val Pine = Color(0xff224f40)
-internal val Wash = Color(0xfff4f5f0)
-internal val Hairline = Color(0xffebebea)
+internal val Pine = Color(0xff1893f6)
+internal val Wash = Color(0xffe6f5ff)
+internal val Hairline = Color(0xffd4e9f7)
 private val HotCities = listOf("西安", "成都", "大理", "厦门", "杭州", "重庆", "北京", "上海")
 
 @Composable
@@ -80,7 +80,7 @@ internal fun WizardHeader(
                             .background(
                                 when {
                                     idx <= step -> Pine
-                                    else -> Color(0xffe1e3dc)
+                                    else -> Color(0xffcde4f5)
                                 }
                             )
                     )
@@ -553,8 +553,8 @@ internal fun StepScheduleScreen(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1, 2, 3, 5, 7).forEach { d ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1, 2, 3, 4, 5, 6, 7).forEach { d ->
                     val active = draft.days == d
                     Box(
                         Modifier.weight(1f)

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -97,35 +98,45 @@ fun Picker(s: Studio, limit: Int = 20, receive: (List<String>) -> Unit): () -> U
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val latest by rememberUpdatedState(receive)
-    val launcher =
-        rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-            scope.launch {
-                val files =
-                    withContext(Dispatchers.IO) {
-                        uris.take(limit.coerceAtLeast(1)).mapNotNull { uri ->
-                            runCatching {
-                                    val bmp = decodePickerBitmap(context, uri)
-                                    if (bmp == null) {
-                                        Log.e("Picker", "Unable to decode uri=$uri")
-                                        return@runCatching null
-                                    }
-                                    val file =
-                                        File.createTempFile("photo_", ".jpg", context.filesDir)
-                                    file.outputStream().use {
-                                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
-                                    }
-                                    bmp.recycle()
-                                    file.path
+    val maxPick = limit.coerceIn(1, 20)
+    fun processUris(uris: List<Uri>) {
+        scope.launch {
+            val files =
+                withContext(Dispatchers.IO) {
+                    uris.take(maxPick).mapNotNull { uri ->
+                        runCatching {
+                                val bmp = decodePickerBitmap(context, uri)
+                                if (bmp == null) {
+                                    Log.e("Picker", "Unable to decode uri=$uri")
+                                    return@runCatching null
                                 }
-                                .onFailure { Log.e("Picker", "Failed saving picked image uri=$uri", it) }
-                                .getOrNull()
-                        }
+                                val file = File.createTempFile("photo_", ".jpg", context.filesDir)
+                                file.outputStream().use {
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, it)
+                                }
+                                bmp.recycle()
+                                file.path
+                            }
+                            .onFailure { Log.e("Picker", "Failed saving picked image uri=$uri", it) }
+                            .getOrNull()
                     }
-                if (files.isNotEmpty()) latest(files)
-                else if (uris.isNotEmpty()) s.hint("无法读取所选图片，请换一张 JPG/PNG 重试")
-            }
+                }
+            if (files.isNotEmpty()) latest(files)
+            else if (uris.isNotEmpty()) s.hint("无法读取所选图片，请换一张 JPG/PNG 重试")
         }
-    return { launcher.launch("image/*") }
+    }
+    val multiLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.PickMultipleVisualMedia(maxItems = maxPick.coerceAtLeast(2))
+        ) { uris -> processUris(uris) }
+    val singleLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) processUris(listOf(uri))
+        }
+    return {
+        val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        if (maxPick <= 1) singleLauncher.launch(req) else multiLauncher.launch(req)
+    }
 }
 
 @Composable
@@ -194,11 +205,12 @@ private suspend fun currentNoteLocation(
 
 @Composable
 fun Editor(s: Studio, page: String) {
+    val seedDraft = remember { s.draftEntry }
     var files by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var title by rememberSaveable { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf(seedDraft?.place?.takeIf { it.isNotBlank() }?.let { "打卡 $it" } ?: "") }
     var body by rememberSaveable { mutableStateOf("") }
-    var public by rememberSaveable { mutableStateOf(false) }
-    var locationChosen by rememberSaveable { mutableStateOf(false) }
+    var public by rememberSaveable { mutableStateOf(seedDraft != null) }
+    var locationChosen by rememberSaveable { mutableStateOf(seedDraft != null) }
     var pickedPoi by
         rememberSaveable(
             stateSaver =
@@ -213,15 +225,32 @@ fun Editor(s: Studio, page: String) {
                     },
                 )
         ) {
-            mutableStateOf<LbsPoi?>(null)
+            mutableStateOf(
+                seedDraft?.let { e ->
+                    LbsPoi(
+                        id = e.id.removePrefix("poi_"),
+                        title = e.place.ifBlank { e.title },
+                        address = e.address.ifBlank { e.body },
+                        city = e.city,
+                        district = e.district,
+                        category = e.tag,
+                        lat = e.lat,
+                        lng = e.lng,
+                    )
+                }
+            )
         }
+    LaunchedEffect(Unit) {
+        if (s.draftEntry != null) s.draftEntry = null
+    }
     var tag by rememberSaveable { mutableIntStateOf(0) }
     var showPoiPicker by remember { mutableStateOf(false) }
     val matchedLocal =
         pickedPoi?.let { poi ->
             places.firstOrNull { it.place == poi.title || poi.title.contains(it.place) }
         }
-    val cover = matchedLocal?.image ?: R.drawable.art_coast
+    val cover = matchedLocal?.image ?: R.drawable.art_xian
+    var suggestedPoi by remember { mutableStateOf<LbsPoi?>(null) }
     var custom by rememberSaveable { mutableStateOf(listOf<String>()) }
     var addingTag by rememberSaveable { mutableStateOf(false) }
     var newTag by rememberSaveable { mutableStateOf("") }
@@ -271,7 +300,7 @@ fun Editor(s: Studio, page: String) {
         val geo = SupabaseStore.reverseGeocode(lat, lng).getOrNull() ?: return@LaunchedEffect
         val label = geo.landmark.ifBlank { geo.district.ifBlank { geo.city } }
         if (!locationChosen && label.isNotBlank())
-            pickedPoi =
+            suggestedPoi =
                 LbsPoi(
                     title = label,
                     city = geo.city,
@@ -291,10 +320,11 @@ fun Editor(s: Studio, page: String) {
                     enabled = newTag.isNotBlank(),
                     onClick = {
                         val name = newTag.trim()
-                        if (name !in tags) {
+                        val existingIdx = tags.indexOfFirst { tagLabel(it) == name }
+                        if (existingIdx < 0) {
                             custom = listOf(name) + custom
                             tag = 0
-                        } else tag = tags.indexOf(name)
+                        } else tag = existingIdx
                         newTag = ""
                         addingTag = false
                     },
@@ -308,7 +338,10 @@ fun Editor(s: Studio, page: String) {
         Bar(page, s::back) {
             Action(if (public) "发布" else "保存", bg = Ink) {
                 when {
-                    files.isEmpty() && title.isBlank() && body.isBlank() -> s.hint("添加一张照片或写点什么")
+                    title.isBlank() && body.isBlank() && files.isEmpty() ->
+                        s.hint("请先写点见闻或添加一张照片")
+                    public && title.isBlank() && body.isBlank() ->
+                        s.hint("公开笔记请先填写标题或正文")
                     public && pickedPoi == null -> {
                         showPoiPicker = true
                         s.hint("公开前请搜索并选择真实地点")
@@ -322,17 +355,18 @@ fun Editor(s: Studio, page: String) {
                                 author = d.user,
                                 public = public,
                                 title =
-                                    title.ifBlank {
-                                        body.take(25).ifBlank { "此刻的${poi?.title ?: "心情"}" }
+                                    title.trim().ifBlank {
+                                        body.trim().take(25).ifBlank { "旅行记录" }
                                     },
-                                body = body,
+                                body = body.trim(),
                                 place = poi?.title.orEmpty(),
-                                city = poi?.city?.ifBlank { "西安" } ?: "西安",
+                                city = poi?.city?.cityName()?.ifBlank { "西安" } ?: "西安",
                                 lat = poi?.lat ?: 34.2175,
                                 lng = poi?.lng ?: 108.9665,
-                                tag = tags[tag],
+                                tag = tagValue(tags[tag]),
                                 photos = files,
                                 image = cover,
+                                likes = 0,
                                 address = poi?.address.orEmpty(),
                                 district = poi?.district.orEmpty(),
                             )
@@ -348,24 +382,45 @@ fun Editor(s: Studio, page: String) {
             Column(Modifier.fillMaxWidth().clip(Round).background(Color.White)) {
                 Box(
                     Modifier.fillMaxWidth()
-                        .aspectRatio(if (files.isEmpty()) 2.05f else 1.14f)
+                        .aspectRatio(if (files.isEmpty()) 2.1f else 1.14f)
                         .clip(Round)
+                        .background(Wash)
                 ) {
-                    PhotoPages(cover, files, Modifier.fillMaxSize()) { i ->
-                        files = files.filterIndexed { idx, _ -> idx != i }
+                    if (files.isEmpty()) {
+                        Column(
+                            Modifier.fillMaxSize()
+                                .clickable(onClick = pick)
+                                .padding(bottom = 34.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Rounded.AddPhotoAlternate, null, Modifier.size(34.dp), Pine)
+                            Spacer(Modifier.height(6.dp))
+                            Label("添加本次旅行实拍照片（最多 9 张）", 13, Pine, true)
+                        }
+                    } else {
+                        PhotoPages(cover, files, Modifier.fillMaxSize()) { i ->
+                            files = files.filterIndexed { idx, _ -> idx != i }
+                        }
+                        Box(
+                            Modifier.fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(listOf(Color.Transparent, Ink.copy(.36f)))
+                                )
+                        )
                     }
-                    Box(
-                        Modifier.fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(listOf(Color.Transparent, Ink.copy(.36f)))
-                            )
-                    )
                     Row(
                         Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Label(now("MM 月 dd 日"), 14, Color.White, true, Modifier.weight(1f))
+                        Label(
+                            now("MM 月 dd 日"),
+                            14,
+                            if (files.isEmpty()) Gray else Color.White,
+                            true,
+                            Modifier.weight(1f),
+                        )
                         if (files.size < 9) {
                             Row(
                                 Modifier.clip(CircleShape)
@@ -430,6 +485,23 @@ fun Editor(s: Studio, page: String) {
                             }
                         }
                     }
+                    if (pickedPoi == null && suggestedPoi != null) {
+                        val sp = suggestedPoi!!
+                        Row(
+                            Modifier.clip(CircleShape)
+                                .background(Mint)
+                                .clickable {
+                                    pickedPoi = sp
+                                    locationChosen = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.MyLocation, null, Modifier.size(13.dp), Pine)
+                            Label("使用当前定位：${sp.city.cityName()} · ${sp.title}", 12, Pine, true, lines = 1)
+                        }
+                    }
                     if (showPoiPicker) {
                         PoiSearchDialog(
                             cityHint =
@@ -437,7 +509,7 @@ fun Editor(s: Studio, page: String) {
                                     ?: s.detectedCity.ifBlank { "西安" },
                             userLat = s.userLat,
                             userLng = s.userLng,
-                            title = "选择真实地点（腾讯位置服务）",
+                            title = "搜索并选择真实地点",
                             onDismiss = { showPoiPicker = false },
                             onSelect = {
                                 locationChosen = true
@@ -463,7 +535,7 @@ fun Editor(s: Studio, page: String) {
                 )
                 tags.forEachIndexed { i, t ->
                     Label(
-                        "# " + t,
+                        "# " + tagLabel(t),
                         13,
                         if (i == tag) Leaf else Gray,
                         i == tag,

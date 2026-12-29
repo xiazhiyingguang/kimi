@@ -74,7 +74,7 @@ data class MapPinItem(
     val categoryLabel: String = "",
     val authorName: String = "",
     val cardBgColor: Int = 0xFFFFFFFF.toInt(),
-    val cardAccentColor: Int = 0xFF39806B.toInt(),
+    val cardAccentColor: Int = 0xFF1893F6.toInt(),
     @DrawableRes val imageResId: Int? = null,
     val imageFilePath: String? = null,
     val lat: Double,
@@ -149,6 +149,7 @@ fun TencentMapComposeView(
     defaultCenter: LatLng = LatLng(34.2175, 108.9665),
     defaultZoom: Float = 14.5f,
     interactive: Boolean = true,
+    onCameraSettled: ((LatLng, Float) -> Unit)? = null,
     onReady: () -> Unit = {},
     onUnavailable: () -> Unit = {}
 ) {
@@ -158,6 +159,7 @@ fun TencentMapComposeView(
     val latestOnMapClick by rememberUpdatedState(onMapClick)
     val latestOnMyLoc by rememberUpdatedState(onMyLocationChanged)
     val latestOnDayBadgeClick by rememberUpdatedState(onDayBadgeClick)
+    val latestOnCameraSettled by rememberUpdatedState(onCameraSettled)
 
     var loaded by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -206,6 +208,14 @@ fun TencentMapComposeView(
             aMap.setOnMapClickListener {
                 latestOnMapClick()
             }
+            aMap.setOnCameraChangeListener(object : TencentMap.OnCameraChangeListener {
+                override fun onCameraChange(position: CameraPosition?) = Unit
+                override fun onCameraChangeFinished(position: CameraPosition?) {
+                    if (position != null) {
+                        latestOnCameraSettled?.invoke(position.target, position.zoom)
+                    }
+                }
+            })
             aMap.moveCamera(CameraUpdateFactory.newLatLngZoom(defaultCenter, defaultZoom))
             aMap.addOnMapLoadedCallback {
                 mv.post { loaded = true }
@@ -271,7 +281,7 @@ fun TencentMapComposeView(
                     val lineColor =
                         pins.firstOrNull()?.cardAccentColor?.takeIf {
                             pins.all { p -> p.cardAccentColor == it }
-                        } ?: 0xFF39806B.toInt()
+                        } ?: 0xFF1893F6.toInt()
                     aMap.addPolyline(
                         PolylineOptions()
                             .addAll(latLngs)
@@ -322,7 +332,11 @@ fun TencentMapComposeView(
                 }
             }
         }
-        LaunchedEffect(mapView, pins, autoFitBounds, drawRoutePolyline, mapBottomPaddingPx) {
+        val pinGeoSignature =
+            remember(pins) {
+                pins.map { "${it.id}@${"%.4f".format(it.lat)},${"%.4f".format(it.lng)}" }
+            }
+        LaunchedEffect(mapView, pinGeoSignature, autoFitBounds, drawRoutePolyline, mapBottomPaddingPx) {
             guard {
                 val aMap = mapView.map ?: return@guard
                 val safeTop = if (mapView.height > 0) mapTopPaddingPx.coerceIn(0, (mapView.height * 0.22f).toInt()) else 0
@@ -570,7 +584,7 @@ private fun createNumberMarkerIcon(
     context: Context,
     number: Int,
     selected: Boolean,
-    accentColor: Int = 0xFF39806B.toInt(),
+    accentColor: Int = 0xFF1893F6.toInt(),
 ): BitmapDescriptor {
     val d = context.resources.displayMetrics.density
     val size = (if (selected) 36 else 30) * d
@@ -661,12 +675,12 @@ private fun createPillMarkerIcon(context: Context, label: String, selected: Bool
         color = if (selected) 0xFF222536.toInt() else 0xFFFFFFFF.toInt()
     }
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (selected) 0xFF39806B.toInt() else 0xFFE2DFD8.toInt()
+        color = if (selected) 0xFF1893F6.toInt() else 0xFFD4E9F7.toInt()
         style = Paint.Style.STROKE
         strokeWidth = 1.4f * d
     }
     val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (selected) 0xFF39806B.toInt() else 0xFF2EB886.toInt()
+        color = if (selected) 0xFF1893F6.toInt() else 0xFF38BDF8.toInt()
     }
 
     canvas.drawRoundRect(rect, h / 2f, h / 2f, bgPaint)
@@ -1241,7 +1255,7 @@ private fun createStackedSpotCardMarkerIcon(
     canvas.drawText(ellipTitle, cardRect.left + 6f * d, photoRect.bottom + 13f * d, titlePaint)
 
     canvas.drawCircle(cardRect.left + 8.5f * d, photoRect.bottom + 22.5f * d, 2.5f * d, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (hasFriendPost) 0xFF1A966E.toInt() else accentColor
+        color = if (hasFriendPost) 0xFF0EA5E9.toInt() else accentColor
     })
     val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF5D6478.toInt()

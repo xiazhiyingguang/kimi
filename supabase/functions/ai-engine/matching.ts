@@ -39,6 +39,71 @@ function early(plans: Row[]): boolean {
   return plans.some(p => Array.isArray(p.stops_detail) && p.stops_detail.some((s: Row) =>
     s.dayIndex !== -1 && (s.day_index !== -1) && /^0[0-8]:/.test(String(s.startTime ?? s.start_time ?? ""))));
 }
+export function coarseDateWindow(dates?: unknown): string {
+  const m = String(dates ?? "").match(/(?:(\d{4})[.\/-])?(\d{1,2})[.\/-](\d{1,2})/);
+  if (!m) return "近期";
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const part = day <= 10 ? "上旬" : day <= 20 ? "中旬" : "下旬";
+  return `${month}月${part}`;
+}
+
+function tokenizeChinese(text: string): Set<string> {
+  const cleaned = text.toLowerCase().replace(/[^\u4e00-\u9fa5a-z0-9]+/g, " ").trim();
+  const tokens = new Set<string>();
+  for (const seg of cleaned.split(/\s+/)) {
+    if (seg.length < 2) continue;
+    tokens.add(seg);
+    if (/^[\u4e00-\u9fa5]+$/.test(seg) && seg.length > 2) {
+      for (let i = 0; i < seg.length - 1; i++) tokens.add(seg.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
+
+export function semanticTasteOverlap(
+  intent: string,
+  myMemories: string[],
+  myPosts: Row[],
+  peer: Row,
+  peerPosts: Row[],
+): { score: number; sharedVibes: string[] } {
+  const myText = [
+    intent,
+    ...myMemories,
+    ...myPosts.map(p => `${p.title ?? ""} ${p.place ?? ""} ${p.tag ?? ""} ${String(p.body ?? "").slice(0, 80)}`),
+  ].join(" ");
+  const peerText = [
+    String(peer.bio ?? ""),
+    ...values(peer.travel_tags),
+    ...peerPosts.map(p => `${p.title ?? ""} ${p.place ?? ""} ${p.tag ?? ""} ${String(p.body ?? "").slice(0, 80)}`),
+  ].join(" ");
+  const myTokens = tokenizeChinese(myText);
+  const peerTokens = tokenizeChinese(peerText);
+  const stopWords = new Set(["旅行", "地方", "推荐", "可以", "喜欢", "一起", "一下", "我们", "没有", "就是", "真的", "非常", "感觉", "这个", "那个", "搭子", "串门"]);
+  const hits: string[] = [];
+  for (const t of myTokens) {
+    if (t.length >= 2 && !stopWords.has(t) && peerTokens.has(t)) hits.push(t);
+  }
+  const uniqueHits = [...new Set(hits)].slice(0, 4);
+  return { score: Math.min(18, uniqueHits.length * 5), sharedVibes: uniqueHits };
+}
+
+export function projectPublicProfile(user: Row, pref: Row | undefined, plans: Row[], posts: Row[]) {
+  return {
+    name: String(user.pet_name || "小旅宠"),
+    style: petStyle(pref),
+    city: city(user.home_city) || "远方",
+    vibeTags: values(user.travel_tags).slice(0, 5),
+    upcomingWindows: plans.slice(0, 2).map(p => `${city(p.city)}(${coarseDateWindow(p.dates)})`).filter(Boolean),
+    publicSpots: posts.slice(0, 3).map(p => ({
+      place: String(p.place || ""),
+      tag: String(p.tag || ""),
+      snippet: String(p.title || "").slice(0, 28),
+    })).filter(s => s.place),
+  };
+}
+
 export function rankMatch(
   me: Row, myPref: Row | undefined, myPlans: Row[], myPosts: Row[],
   peer: Row, peerPref: Row | undefined, peerPlans: Row[], peerPosts: Row[],
@@ -98,11 +163,16 @@ export function rankMatch(
   const taskHits = bi.filter(t => t.length >= 2 && cleanIntent.includes(t));
   const taskPlaces = peerPosts.filter(p => typeof p.place === "string" && p.place.length >= 2 && cleanIntent.includes(clean(p.place)));
   const memoryHits = bi.filter(t => t.length >= 2 && cleanMemories.some(m => m.includes(t)));
-  add("旅行兴趣", Math.min(10, common.length * 3 + taskHits.length * 3 + taskPlaces.length * 4 + memoryHits.length * 2), 10,
-    common.length ? "共同兴趣：" + common.join("、") : taskHits.length || taskPlaces.length ? "符合任务话题" : memoryHits.length ? "旅行兴趣与既有偏好相近" : "暂无已确认的共同兴趣");
+  const semantic = semanticTasteOverlap(intent, memories, myPosts, peer, peerPosts);
+  const interestPts = Math.min(10, common.length * 3 + taskHits.length * 3 + taskPlaces.length * 4 + memoryHits.length * 2 + Math.floor(semantic.score / 4));
+  add("旅行兴趣", interestPts, 10,
+    common.length ? "共同兴趣：" + common.join("、")
+      : semantic.sharedVibes.length ? "气味相投：" + semantic.sharedVibes.slice(0, 3).join("、")
+      : taskHits.length || taskPlaces.length ? "符合任务话题"
+      : memoryHits.length ? "旅行兴趣与既有偏好相近" : "暂无已确认的共同兴趣");
   const score = dimensions.reduce((sum, d) => sum + d.points, 0);
   const strict = Math.max(Number(myPref?.prefs?.["把关严格度"] ?? 1), Number(peerPref?.prefs?.["把关严格度"] ?? 1));
   if (strict === 2 && score < 45) return null;
   if (boundPlan && !samePlans.length) return null;
-  return { score, dimensions, common, commonRisks, overlap, sameCity, samePlans: samePlans.length, taskPlaces, taskHits, requestedCity, strict };
+  return { score, semanticScore: semantic.score, sharedVibes: semantic.sharedVibes, dimensions, common, commonRisks, overlap, sameCity, samePlans: samePlans.length, taskPlaces, taskHits, requestedCity, strict };
 }

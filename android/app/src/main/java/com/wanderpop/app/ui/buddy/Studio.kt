@@ -36,6 +36,7 @@ data class Entry(
     val authorId: String = "",
     val address: String = "",
     val district: String = "",
+    @kotlinx.serialization.Transient val createdEpochMs: Long = 0L,
 )
 
 val places =
@@ -54,6 +55,92 @@ val places =
         Entry("山野漫游手记", "禾木村", R.drawable.cover_altay, "长安阿梨", "小众冷门", 48.57, 87.44, "阿勒泰"),
     )
 val names = listOf("阿橘", "小北", "芋圆", "葵葵", "长安阿梨", "桃子汽水")
+
+private fun parseIsoMillis(iso: String): Long {
+    if (iso.isBlank()) return 0L
+    return runCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+        .recoverCatching { java.time.Instant.parse(iso).toEpochMilli() }
+        .getOrDefault(0L)
+}
+
+/** 西安同城精选补充点位：云端同城帖不足时合并进探索流，自动与已有同地点帖子去重 */
+private fun xianExploreSeeds(now: Long = System.currentTimeMillis()): List<Entry> {
+    val hour = 3_600_000L
+    return listOf(
+        Entry(
+            "别挤永宁门！含光门上城墙骑车更舒服", "西安城墙含光门", R.drawable.xian_sunset,
+            "晚风", "避坑日记", 34.2505, 108.9285, body = "含光门入口人少不用排长队，傍晚骑车看日落不逆光，还能看城墙断面遗址。",
+            id = "xian_seed_hanguangmen", likes = 312, bookmarkCount = 86, commentCount = 24,
+            address = "碑林区环城西路南段", district = "碑林区", createdEpochMs = now - 5 * hour,
+        ),
+        Entry(
+            "开元商城5楼免费拍钟楼全景", "钟楼", R.drawable.spot_datang,
+            "橘子海", "避坑日记", 34.2615, 108.9425, body = "钟楼真不用买票登楼！开元商城5楼观景平台免费看全景，晚上七点半亮灯最好看。",
+            id = "xian_seed_zhonglou", likes = 428, bookmarkCount = 134, commentCount = 51,
+            address = "碑林区东大街南大街口", district = "碑林区", createdEpochMs = now - 1 * hour,
+        ),
+        Entry(
+            "拐进西羊市巷子，避开主街溢价", "西羊市", R.drawable.spot_roujiamo,
+            "辣椒小橘", "避坑日记", 34.2605, 108.9365, body = "回民街主街游客价不划算，拐进西羊市老巷子找本地排队的老店，人均30吃到撑。",
+            id = "xian_seed_xiyangshi", likes = 365, bookmarkCount = 92, commentCount = 38,
+            address = "莲湖区北院门西羊市", district = "莲湖区", createdEpochMs = now - 9 * hour,
+        ),
+        Entry(
+            "城墙西北角的红墙白塔，下午四点光最好", "广仁寺", R.drawable.art_xian,
+            "长安阿梨", "小众冷门", 34.2660, 108.9330, body = "西安唯一的藏传佛教寺院，红墙金顶配白塔非常出片，门口还有转经筒可以慢慢转。",
+            id = "xian_seed_guangrensi", likes = 248, bookmarkCount = 64, commentCount = 15,
+            address = "莲湖区西北一路152号", district = "莲湖区", createdEpochMs = now - 3 * hour,
+        ),
+        Entry(
+            "小雁塔的午后树荫比大雁塔清净太多", "西安博物院（小雁塔）", R.drawable.spot_dayanta,
+            "松果酱", "小众冷门", 34.2382, 108.9365, body = "免费预约入园，古槐树下听荐福寺钟声，博物院室内展馆凉快又好逛。",
+            id = "xian_seed_xiaoyanta", likes = 219, bookmarkCount = 71, commentCount = 19,
+            address = "碑林区友谊西路72号", district = "碑林区", createdEpochMs = now - 6 * hour,
+        ),
+        Entry(
+            "老菜市场改的艺术街区，早市烟火气最浓", "建国门老菜场", R.drawable.spot_rooftop,
+            "糯米团子", "小众冷门", 34.2555, 108.9685, body = "早上九点前去吃碗油茶麻花再逛文创小店，市集摊位颜色好看，随手拍都很生活。",
+            id = "xian_seed_laocaichang", likes = 132, bookmarkCount = 38, commentCount = 11,
+            address = "碑林区建国门信义巷5号", district = "碑林区", createdEpochMs = now - 2 * hour,
+        ),
+        Entry(
+            "不夜城南边步行十分钟，曲江池吹风看晚霞", "曲江池遗址公园", R.drawable.spot_furong,
+            "晚风", "夜游", 34.2050, 109.0020, body = "躲开不夜城主街人潮，沿湖步道看荷田和晚霞，傍晚去最舒服。",
+            id = "xian_seed_qujiangchi", likes = 274, bookmarkCount = 58, commentCount = 16,
+            address = "雁塔区曲江池西路", district = "雁塔区", createdEpochMs = now - 12 * hour,
+        ),
+        Entry(
+            "丹凤门夜景免费看，别买电瓶车套票", "大明宫国家遗址公园", R.drawable.xian_sunset,
+            "阿宇", "避坑日记", 34.2860, 108.9610, body = "丹凤门外广场免费看亮灯，中轴线傍晚散步视野开阔，园区很大不必买全程电瓶车。",
+            id = "xian_seed_daminggong", likes = 198, bookmarkCount = 54, commentCount = 22,
+            address = "新城区自强东路585号", district = "新城区", createdEpochMs = now - 20 * hour,
+        ),
+        Entry(
+            "钟楼旁能听秦腔的老字号街区", "易俗社文化街区", R.drawable.spot_changan12,
+            "阿宇", "室内避雨", 34.2618, 108.9495, body = "室内戏台和老字号的展馆都有空调，中午太热或下雨时来这里听一段秦腔正合适。",
+            id = "xian_seed_yisushe", likes = 156, bookmarkCount = 41, commentCount = 12,
+            address = "新城区西一路282号", district = "新城区", createdEpochMs = now - 4 * hour,
+        ),
+        Entry(
+            "小寨商圈旁的千年古寺，闹中取静", "大兴善寺", R.drawable.spot_dayanta,
+            "桃子汽水", "小众冷门", 34.2235, 108.9465, body = "免费免预约，进门能领三支清香，逛完正好去旁边小寨吃饭。",
+            id = "xian_seed_daxingshansi", likes = 175, bookmarkCount = 47, commentCount = 9,
+            address = "雁塔区兴善寺西街55号", district = "雁塔区", createdEpochMs = now - 16 * hour,
+        ),
+        Entry(
+            "比回民街清净的老街，梧桐树下喝茶", "湘子庙街", R.drawable.spot_coffee,
+            "松果酱", "小众冷门", 34.2526, 108.9402, body = "湘子庙旁边的小路有不少独立咖啡馆和旧书店，下午晒着太阳发发呆很舒服。",
+            id = "xian_seed_xiangzimiao", likes = 96, bookmarkCount = 29, commentCount = 8,
+            address = "碑林区湘子庙街", district = "碑林区", createdEpochMs = now - 7 * hour,
+        ),
+        Entry(
+            "碑林旁边的笔墨纸砚老街，十点前最清净", "书院门", R.drawable.art_cafe,
+            "长安阿梨", "小众冷门", 34.2518, 108.9415, body = "清晨十点开铺前人少，适合慢慢看手艺人写扇面、挑一本碑帖做伴手礼。",
+            id = "xian_seed_shuyuanmen", likes = 88, bookmarkCount = 25, commentCount = 6,
+            address = "碑林区书院门步行街", district = "碑林区", createdEpochMs = now - 28 * hour,
+        ),
+    )
+}
 val topics = listOf("旧书店里藏着一家咖啡馆", "骑车去看海边日落", "博物馆的雨天路线", "清晨的花市和早餐", "天台拍照的最佳时刻", "洱海边的骑行路线")
 val risks = listOf("绝不早起", "排队超过 20 分钟", "人挤人", "预算超标", "一天走两万步")
 
@@ -213,6 +300,8 @@ class Studio(app: Application) : AndroidViewModel(app) {
         ignoreUnknownKeys = true
     }
     private val storage = app.getSharedPreferences("buddy_local", 0)
+    private val chatStorage = app.getSharedPreferences("buddy_chat_cache_v1", 0)
+    private val encounterStorage = app.getSharedPreferences("buddy_pet_encounters_v1", 0)
     var data by
         mutableStateOf(
             runCatching { codec.decodeFromString<Journal>(storage.getString("journal", "")!!) }
@@ -260,9 +349,20 @@ class Studio(app: Application) : AndroidViewModel(app) {
         private set
     var cloudPosts by mutableStateOf<List<Entry>>(emptyList())
         private set
+    var localSeedPosts by mutableStateOf(xianExploreSeeds())
+        private set
     var cloudVisitCards by mutableStateOf<List<SupaVisitCard>>(emptyList())
     var incomingVisits by mutableStateOf<List<SupaVisitCard>>(emptyList())
     var incomingVisitError by mutableStateOf("")
+    var liveEncounter by mutableStateOf(LiveEncounterState())
+        private set
+    var petEncounters by mutableStateOf<Map<String, PetEncounterRecord>>(emptyMap())
+        private set
+    var strollAnecdotes by mutableStateOf<List<PetStrollAnecdote>>(emptyList())
+        private set
+    var unseenOrganicVisits by mutableIntStateOf(0)
+        private set
+    private var lastAutoStrollMillis = 0L
     var socialOpening by mutableStateOf(false)
         private set
     var cloudConversations by mutableStateOf<List<SupaConversation>>(emptyList())
@@ -314,12 +414,34 @@ class Studio(app: Application) : AndroidViewModel(app) {
 
     private fun handleRealtimeMessage(msg: SupaMessage) {
         if (!msg.isMine && msg.conversationId == aiStreamingConvId) {
+            if (aiStreamingSources.isNotEmpty()) {
+                messageWebSources = messageWebSources + (msg.id to aiStreamingSources)
+            }
             aiStreamingConvId = ""
             aiStreamingText = ""
+            aiStreamingStage = ""
+            aiStreamingSources = emptyList()
         }
         val current = cloudMessages[msg.conversationId].orEmpty()
-        if (current.none { it.id == msg.id }) {
+        val sameContentDup =
+            current.any {
+                it.id == msg.id ||
+                    (it.isMine == msg.isMine && it.content.trim() == msg.content.trim() && it.id.startsWith("msg_ai_"))
+            }
+        if (!sameContentDup) {
             cloudMessages = cloudMessages + (msg.conversationId to (current + msg))
+            persistChatCache()
+        } else if (current.none { it.id == msg.id }) {
+            // Replace optimistic local AI row with confirmed server row while preserving its web sources!
+            val oldLocal = current.firstOrNull { it.isMine == msg.isMine && it.content.trim() == msg.content.trim() }
+            if (oldLocal != null) {
+                messageWebSources[oldLocal.id]?.let { srcs ->
+                    messageWebSources = messageWebSources + (msg.id to srcs)
+                }
+                cloudMessages =
+                    cloudMessages + (msg.conversationId to current.map { if (it.id == oldLocal.id) msg else it })
+                persistChatCache()
+            }
         }
         val viewingThisRoom = stack.lastOrNull() == "对话" && activeConvId == msg.conversationId
         cloudConversations =
@@ -327,13 +449,15 @@ class Studio(app: Application) : AndroidViewModel(app) {
                 .map { c ->
                     if (c.id == msg.conversationId) {
                         val preview =
-                            if (c.kind == "group" && !msg.isMine) "${msg.senderName}：${msg.content}"
-                            else msg.content
+                            cleanWpPreview(
+                                if (c.kind == "group" && !msg.isMine) "${msg.senderName}：${msg.content}"
+                                else msg.content,
+                            )
                         val nextUnread =
                             if (viewingThisRoom || msg.isMine) 0 else (c.unreadCount + 1)
                         c.copy(
                             lastMessagePreview = preview,
-                            lastMessageAt = msg.createdAt,
+                            lastMessageAt = msg.createdAt.ifBlank { c.lastMessageAt },
                             unreadCount = nextUnread,
                         )
                     } else c
@@ -401,11 +525,160 @@ class Studio(app: Application) : AndroidViewModel(app) {
     var lastRepairBanner by mutableStateOf("")
         private set
 
-    // M6 DeepSeek AI live streaming state
+    // M6 DeepSeek AI live streaming + web search + persistent chat cache state
     var aiStreamingConvId by mutableStateOf("")
         private set
     var aiStreamingText by mutableStateOf("")
         private set
+    var aiStreamingStage by mutableStateOf("")
+        private set
+    var aiStreamingSources by mutableStateOf<List<WebSource>>(emptyList())
+        private set
+    var aiWebSearchEnabled by mutableStateOf(storage.getBoolean("ai_web_search", true))
+        private set
+    var aiFocusPlanId by mutableStateOf("")
+    var messageWebSources by mutableStateOf<Map<String, List<WebSource>>>(emptyMap())
+        private set
+
+    fun toggleAiWebSearch() {
+        aiWebSearchEnabled = !aiWebSearchEnabled
+        storage.edit().putBoolean("ai_web_search", aiWebSearchEnabled).apply()
+        hint(if (aiWebSearchEnabled) "已开启 AI 实时联网搜索" else "已关闭 AI 联网搜索")
+    }
+
+    private fun mergeConversationMessages(
+        local: List<SupaMessage>,
+        remote: List<SupaMessage>,
+    ): List<SupaMessage> {
+        if (local.isEmpty()) return remote
+        if (remote.isEmpty()) return local
+        val remoteIds = remote.mapTo(HashSet()) { it.id }
+        val remoteContentKeys = remote.mapTo(HashSet()) { "${it.isMine}|${it.content.trim()}" }
+        // Preserve any local messages (especially AI replies) not yet returned by cloud so outputs NEVER vanish!
+        val localOnly =
+            local.filter { lm ->
+                lm.id !in remoteIds && "${lm.isMine}|${lm.content.trim()}" !in remoteContentKeys
+            }
+        if (localOnly.isEmpty()) return remote
+        return (remote + localOnly).sortedBy { m ->
+            m.createdAt.ifBlank {
+                // Local messages created with msg_<millis>_... or msg_ai_<millis>_... preserve chronological order
+                val ts = Regex("""(\d{13})""").find(m.id)?.groupValues?.get(1)?.toLongOrNull()
+                if (ts != null) java.time.Instant.ofEpochMilli(ts).toString() else "9999"
+            }
+        }
+    }
+
+    private fun persistChatCache() {
+        val uid = authUserId.ifBlank { SupabaseStore.currentUserId }
+        if (uid.isBlank()) return
+        runCatching {
+            val trimmed = cloudMessages.mapValues { (_, list) -> list.takeLast(160) }
+            val trimmedSources =
+                messageWebSources.entries.toList().takeLast(120).associate { it.key to it.value }
+            chatStorage
+                .edit()
+                .putString("msgs_$uid", codec.encodeToString(trimmed))
+                .putString("srcs_$uid", codec.encodeToString(trimmedSources))
+                .apply()
+        }
+    }
+
+    private fun persistEncounters() {
+        val uid = authUserId.ifBlank { SupabaseStore.currentUserId }
+        if (uid.isBlank()) return
+        runCatching {
+            encounterStorage
+                .edit()
+                .putString("enc_$uid", codec.encodeToString(petEncounters))
+                .putString("anec_$uid", codec.encodeToString(strollAnecdotes.take(6)))
+                .apply()
+        }
+    }
+
+    private fun restoreEncounters(uid: String) {
+        if (uid.isBlank()) return
+        runCatching {
+            val rawEnc = encounterStorage.getString("enc_$uid", "").orEmpty()
+            if (rawEnc.isNotBlank()) {
+                petEncounters = codec.decodeFromString<Map<String, PetEncounterRecord>>(rawEnc)
+            }
+            val rawAnec = encounterStorage.getString("anec_$uid", "").orEmpty()
+            if (rawAnec.isNotBlank()) {
+                strollAnecdotes = codec.decodeFromString<List<PetStrollAnecdote>>(rawAnec)
+            }
+        }
+    }
+
+    private fun recordEncounterFromCard(card: SupaVisitCard) {
+        val peerId = card.targetUserId.ifBlank { return }
+        val existing = petEncounters[peerId]
+        val next =
+            PetEncounterRecord(
+                peerUserId = peerId,
+                peerNickname = card.targetNickname,
+                peerPetName = card.targetPetName,
+                avatarSlot = card.avatarSlot,
+                encounterCount = (existing?.encounterCount ?: 0) + 1,
+                lastSpot = card.spotPlace.ifBlank { card.topic },
+                lastSummary = card.recommendation.ifBlank { card.targetReply }.take(60),
+                lastMetMillis = System.currentTimeMillis(),
+            )
+        petEncounters = petEncounters + (peerId to next)
+        persistEncounters()
+    }
+
+    fun isReturningPeer(peerUserId: String): Boolean =
+        (petEncounters[peerUserId]?.encounterCount ?: 0) > 1
+
+    fun clearUnseenOrganicVisits() {
+        unseenOrganicVisits = 0
+    }
+
+    fun dismissAnecdote(id: String) {
+        strollAnecdotes = strollAnecdotes.filterNot { it.id == id }
+        persistEncounters()
+    }
+
+    fun returningPetUpdates(): List<PetFriendUpdate> {
+        val upcomingCities =
+            data.plans
+                .filter { it.status != "已完成" }
+                .mapNotNull { pl ->
+                    pl.resolvedStops().firstOrNull()?.city?.cityName()?.takeIf { it.isNotBlank() }
+                        ?: pl.title.substringBefore(" ·").cityName().takeIf { it.isNotBlank() }
+                }
+                .toSet()
+        return OrganicVisitFormatter.buildReturningUpdates(
+            records = petEncounters.values.toList(),
+            publicPosts = cloudPosts,
+            upcomingCities = upcomingCities,
+            myPet = data.pet,
+        )
+    }
+
+    private fun restoreChatCache(uid: String) {
+        if (uid.isBlank()) return
+        runCatching {
+            val rawMsgs = chatStorage.getString("msgs_$uid", "").orEmpty()
+            if (rawMsgs.isNotBlank()) {
+                val cached = codec.decodeFromString<Map<String, List<SupaMessage>>>(rawMsgs)
+                if (cached.isNotEmpty()) {
+                    cloudMessages =
+                        cached.mapValues { (convId, list) ->
+                            mergeConversationMessages(cloudMessages[convId].orEmpty(), list)
+                        }
+                }
+            }
+            val rawSrcs = chatStorage.getString("srcs_$uid", "").orEmpty()
+            if (rawSrcs.isNotBlank()) {
+                val cachedSrcs = codec.decodeFromString<Map<String, List<WebSource>>>(rawSrcs)
+                if (cachedSrcs.isNotEmpty()) {
+                    messageWebSources = cachedSrcs + messageWebSources
+                }
+            }
+        }
+    }
 
     fun distillMemoriesNow() {
         viewModelScope.launch {
@@ -415,7 +688,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
                         cloudMemories = resp.addedMemories + cloudMemories
                         val merged = (resp.addedMemories.map { it.content } + data.memories).distinct()
                         save(data.copy(memories = merged))
-                        hint("DeepSeek 新提炼 ${resp.addedMemories.size} 条旅行偏好记忆")
+                        hint("新记住了 ${resp.addedMemories.size} 条旅行偏好记忆")
                     }
                 }
         }
@@ -637,6 +910,8 @@ class Studio(app: Application) : AndroidViewModel(app) {
             signedIn = true
             authUserId = SupabaseStore.session.userId
             authUsername = SupabaseStore.session.username
+            restoreChatCache(authUserId)
+            restoreEncounters(authUserId)
             refreshFromCloud(silent = true)
             realtimeClient.start()
         }
@@ -659,6 +934,8 @@ class Studio(app: Application) : AndroidViewModel(app) {
                     signedIn = true
                     authUserId = session.userId
                     authUsername = session.username
+                    restoreChatCache(session.userId)
+                    restoreEncounters(session.userId)
                     if (!data.ready) save(data.copy(ready = true))
                     refreshFromCloud(silent = true)
                     realtimeClient.start()
@@ -722,8 +999,13 @@ class Studio(app: Application) : AndroidViewModel(app) {
         cloudVisitCards = emptyList()
         incomingVisits = emptyList()
         incomingVisitError = ""
+        liveEncounter = LiveEncounterState()
+        petEncounters = emptyMap()
+        strollAnecdotes = emptyList()
+        unseenOrganicVisits = 0
         cloudConversations = emptyList()
         cloudMessages = emptyMap()
+        messageWebSources = emptyMap()
         cloudMemories = emptyList()
         allFollows = emptyList()
         groupMembersByConv = emptyMap()
@@ -737,6 +1019,9 @@ class Studio(app: Application) : AndroidViewModel(app) {
         pendingPlanMutations.clear()
         aiStreamingConvId = ""
         aiStreamingText = ""
+        aiStreamingStage = ""
+        aiStreamingSources = emptyList()
+        aiFocusPlanId = ""
         lastRepairBanner = ""
         userLat = null
         userLng = null
@@ -816,13 +1101,43 @@ class Studio(app: Application) : AndroidViewModel(app) {
                             authorId = p.authorId,
                             address = p.address,
                             district = p.district,
+                            createdEpochMs = parseIsoMillis(p.createdAt),
                         )
                     }
                 cloudPosts = mappedPosts.filter { it.public }
                 cloudVisitCards = snap.visitCards
+                // Seed encounter memory from existing cards so returning friends are immediately recognized
+                if (snap.visitCards.isNotEmpty()) {
+                    val seeded = petEncounters.toMutableMap()
+                    snap.visitCards.groupBy { it.targetUserId }.forEach { (pid, list) ->
+                        val latest = list.first()
+                        val cur = seeded[pid]
+                        if (cur == null || list.size > cur.encounterCount) {
+                            seeded[pid] =
+                                PetEncounterRecord(
+                                    peerUserId = pid,
+                                    peerNickname = latest.targetNickname,
+                                    peerPetName = latest.targetPetName,
+                                    avatarSlot = latest.avatarSlot,
+                                    encounterCount = maxOf(list.size, cur?.encounterCount ?: 1),
+                                    lastSpot = latest.spotPlace.ifBlank { latest.topic },
+                                    lastSummary = latest.recommendation.ifBlank { latest.targetReply }.take(60),
+                                    lastMetMillis = cur?.lastMetMillis ?: System.currentTimeMillis(),
+                                )
+                        }
+                    }
+                    petEncounters = seeded
+                    persistEncounters()
+                }
                 refreshIncomingVisits()
                 cloudConversations = snap.conversations
-                cloudMessages = snap.messages.groupBy { it.conversationId }
+                val remoteByConv = snap.messages.groupBy { it.conversationId }
+                val allConvIds = (cloudMessages.keys + remoteByConv.keys)
+                cloudMessages =
+                    allConvIds.associateWith { cid ->
+                        mergeConversationMessages(cloudMessages[cid].orEmpty(), remoteByConv[cid].orEmpty())
+                    }
+                persistChatCache()
                 allFollows = snap.follows
                 groupMembersByConv = snap.groupMembers.groupBy { it.conversationId }
                 if (activeConvId.isBlank() && snap.conversations.isNotEmpty()) {
@@ -878,7 +1193,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
                         avatarUrl = snap.me?.avatarUrl ?: cur.avatarUrl,
                         prefs = snap.preferences?.prefs?.takeIf { it.isNotEmpty() } ?: cur.prefs,
                         flags = snap.preferences?.flags?.takeIf { it.isNotEmpty() } ?: cur.flags,
-                        memories = if (snap.memories.isNotEmpty()) snap.memories.map { it.content } else cur.memories,
+                        memories = if (snap.memories.isNotEmpty()) snap.memories.map { it.content.trim() }.filter { it.isNotBlank() }.distinct() else cur.memories.distinct(),
                         notes = myCloudNotes,
                         likes = cloudLikes,
                         saved = cloudSaved,
@@ -898,11 +1213,23 @@ class Studio(app: Application) : AndroidViewModel(app) {
     fun exploreEntries(): List<Entry> {
         val base = if (cloudPosts.isNotEmpty()) cloudPosts else places
         val minePublic = data.notes.filter { it.public }
-        return (minePublic + base).distinctBy { it.id }
+        val existing = minePublic + base
+        // 同城精选点位与云端已有帖子按地点名去重后补入，使西安首页稳定在 20 个左右
+        val extraSeeds =
+            localSeedPosts.filter { seed ->
+                seed.city == "西安" &&
+                    existing.none { ex ->
+                        ex.city.cityName() == "西安" &&
+                            (ex.place == seed.place ||
+                                (seed.place.length >= 3 && ex.place.isNotBlank() && ex.place.contains(seed.place)) ||
+                                (ex.place.length >= 3 && seed.place.contains(ex.place)))
+                    }
+            }
+        return (minePublic + base + extraSeeds).distinctBy { it.id }
     }
 
     fun allKnownEntries(): List<Entry> =
-        (data.notes + cloudPosts + places).distinctBy { it.id }
+        (data.notes + cloudPosts + localSeedPosts + places).distinctBy { it.id }
 
     fun findEntry(ref: String): Entry? =
         allKnownEntries().firstOrNull { it.id == ref || it.place == ref }
@@ -924,8 +1251,10 @@ class Studio(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             SupabaseStore.clearUnread(convId)
             SupabaseStore.fetchMessages(convId).onSuccess { list ->
-                if (list.isNotEmpty()) {
-                    cloudMessages = cloudMessages + (convId to list)
+                val merged = mergeConversationMessages(cloudMessages[convId].orEmpty(), list)
+                if (merged.isNotEmpty()) {
+                    cloudMessages = cloudMessages + (convId to merged)
+                    persistChatCache()
                 }
             }
         }
@@ -936,8 +1265,10 @@ class Studio(app: Application) : AndroidViewModel(app) {
         if (!SupabaseStore.isConfigured || !SupabaseStore.isAuthenticated || convId.isBlank()) return
         viewModelScope.launch {
             SupabaseStore.fetchMessages(convId).onSuccess { list ->
-                if (list.isNotEmpty()) {
-                    cloudMessages = cloudMessages + (convId to list)
+                val merged = mergeConversationMessages(cloudMessages[convId].orEmpty(), list)
+                if (merged.isNotEmpty()) {
+                    cloudMessages = cloudMessages + (convId to merged)
+                    persistChatCache()
                 }
             }
             SupabaseStore.fetchConversations().onSuccess { convs ->
@@ -1005,8 +1336,12 @@ class Studio(app: Application) : AndroidViewModel(app) {
         planRef: String? = null,
         audioUrl: String = "",
     ) {
-        val uid = SupabaseStore.currentUserId.ifBlank { return }
         val conv = activeConversation() ?: return
+        if (conv.kind == "companion" && aiStreamingConvId == conv.id) {
+            hint("上一条还在回复中，请稍等片刻再发")
+            return
+        }
+        val uid = SupabaseStore.currentUserId.ifBlank { return }
         val msgId = "msg_${System.currentTimeMillis()}_${(100..999).random()}"
         val localMsg =
             SupaMessage(
@@ -1019,6 +1354,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
                 placeRef = placeRef,
                 planRef = planRef,
                 audioUrl = audioUrl,
+                createdAt = java.time.Instant.now().toString(),
             )
         appendLocalMessage(conv.id, localMsg)
 
@@ -1047,6 +1383,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
                 .onFailure {
                     if (conv.kind == "pet_trial") {
                         cloudMessages = cloudMessages + (conv.id to cloudMessages[conv.id].orEmpty().filterNot { it.id == msgId })
+                        persistChatCache()
                         hint(it.message ?: "试聊发送失败")
                         return@launch
                     }
@@ -1055,44 +1392,116 @@ class Studio(app: Application) : AndroidViewModel(app) {
                     if (!ok) hint("发送失败，请检查网络连接")
                 }
 
-            // M6: Real DeepSeek streaming response for companion & pet_trial conversations
+            // M6: Real DeepSeek streaming response + Live Web Search + Guaranteed Persistence
             if (conv.kind == "companion" || conv.kind == "pet_trial") {
                 aiStreamingConvId = conv.id
                 aiStreamingText = ""
-                val activePlanId =
-                    data.plans.getOrNull(plan)?.id
-                        ?: data.plans.lastOrNull { it.status != "已完成" }?.id
-                        ?: data.plans.firstOrNull()?.id.orEmpty()
-                SupabaseStore.streamAiChat(conv.id, text, activePlanId) { delta ->
+                aiStreamingSources = emptyList()
+                val activePlanObj =
+                    aiFocusPlanId.takeIf { it.isNotBlank() }?.let { fid -> data.plans.firstOrNull { it.id == fid } }
+                        ?: data.plans.getOrNull(plan)
+                        ?: data.plans.lastOrNull { it.status != "已完成" }
+                        ?: data.plans.firstOrNull()
+                val cityHint =
+                    detectedCity.ifBlank {
+                        activePlanObj?.resolvedStops()?.firstOrNull()?.city.orEmpty().cityName()
+                            .ifBlank { "西安" }
+                    }
+
+                // 联网检索已收归服务端按需触发：手机端不再逐条爬 Bing/百科网页，也不再本地拼接上下文
+                aiStreamingStage = "青团正在思考…"
+
+                // 只把结构化行程快照通过独立字段传给服务端；userText 保持用户原话，避免污染历史与触发误绑定
+                val planSnapshot =
+                    if (conv.kind == "companion" && activePlanObj != null && aiFocusPlanId.isNotBlank()) {
+                        val dayLines =
+                            (0 until activePlanObj.days.coerceAtLeast(1)).mapNotNull { dIdx ->
+                                val ds = activePlanObj.stopsForDay(dIdx)
+                                if (ds.isEmpty()) null
+                                else "第${dIdx + 1}天：" + ds.joinToString(" → ") { st ->
+                                    val tm = if (st.startTime.isNotBlank()) "${st.startTime} " else ""
+                                    "$tm${st.name}"
+                                }
+                            }.joinToString("；")
+                        "《${activePlanObj.title}》（日期：${activePlanObj.dates}，共${activePlanObj.days}天；$dayLines）".take(1800)
+                    } else ""
+
+                val streamedBuf = StringBuilder()
+                SupabaseStore.streamAiChat(
+                    conversationId = conv.id,
+                    userText = text,
+                    activePlanId = if (aiFocusPlanId.isNotBlank()) activePlanObj?.id.orEmpty() else "",
+                    webSearch = aiWebSearchEnabled,
+                    cityHint = cityHint,
+                    planSnapshot = planSnapshot,
+                    userLat = userLat,
+                    userLng = userLng,
+                ) { delta ->
+                    streamedBuf.append(delta)
                     viewModelScope.launch {
                         if (aiStreamingConvId == conv.id) {
                             aiStreamingText += delta
                         }
                     }
                 }.onSuccess { resp ->
+                    val finalContent = resp.message?.content?.takeIf { it.isNotBlank() }
+                        ?: resp.reply.takeIf { it.isNotBlank() }
+                        ?: streamedBuf.toString()
+                    val nowIso = java.time.Instant.now().toString()
                     val aiMsg =
-                        resp.message
+                        resp.message?.let { m ->
+                            if (m.createdAt.isBlank()) m.copy(createdAt = nowIso) else m
+                        }
                             ?: SupaMessage(
-                                id = "msg_ai_${System.currentTimeMillis()}",
+                                id = "msg_ai_${System.currentTimeMillis()}_${(100..999).random()}",
                                 conversationId = conv.id,
-                                senderId = if (conv.kind == "pet_trial") (conv.peerUserId ?: "ai_peer") else "ai_${uid.take(8)}",
+                                senderId = if (conv.kind == "pet_trial") (conv.peerUserId ?: uid) else "ai_${uid.take(8)}",
                                 senderName = conv.title,
                                 isMine = false,
-                                content = resp.reply,
+                                content = finalContent,
                                 placeRef = resp.placeRef,
+                                createdAt = nowIso,
                             )
                     if (aiMsg.content.isNotBlank()) {
                         appendLocalMessage(conv.id, aiMsg)
+                        // Cloud backfill: if Edge Function didn't return a persisted DB row, persist directly to Supabase too!
+                        if (resp.message == null) {
+                            val ok = SupabaseStore.insertMessage(aiMsg)
+                            if (!ok && aiMsg.senderId != uid) {
+                                SupabaseStore.insertMessage(aiMsg.copy(senderId = uid, isMine = false))
+                            }
+                        }
                     }
                     if (conv.kind == "companion" && ("碎碎念" in text || "整理" in text)) {
                         distillMemoriesNow()
                     }
                 }.onFailure { err ->
-                    hint(err.message ?: "DeepSeek 暂时响应较慢，请稍后再试")
+                    // Even if stream interrupted halfway, save partial text so user doesn't lose what was already generated!
+                    val partial = streamedBuf.toString().trim()
+                    if (partial.isNotBlank()) {
+                        val fallbackMsg =
+                            SupaMessage(
+                                id = "msg_ai_${System.currentTimeMillis()}_${(100..999).random()}",
+                                conversationId = conv.id,
+                                senderId = if (conv.kind == "pet_trial") (conv.peerUserId ?: uid) else "ai_${uid.take(8)}",
+                                senderName = conv.title,
+                                isMine = false,
+                                content = partial,
+                                createdAt = java.time.Instant.now().toString(),
+                            )
+                        appendLocalMessage(conv.id, fallbackMsg)
+                        val ok = SupabaseStore.insertMessage(fallbackMsg)
+                        if (!ok && fallbackMsg.senderId != uid) {
+                            SupabaseStore.insertMessage(fallbackMsg.copy(senderId = uid, isMine = false))
+                        }
+                    }
+                    hint(err.message ?: "响应有点慢，请稍后再试")
                 }
                 if (aiStreamingConvId == conv.id) {
                     aiStreamingConvId = ""
                     aiStreamingText = ""
+                    aiStreamingStage = ""
+                    aiStreamingSources = emptyList()
                 }
             }
         }
@@ -1100,18 +1509,27 @@ class Studio(app: Application) : AndroidViewModel(app) {
 
     private fun appendLocalMessage(convId: String, msg: SupaMessage) {
         val cur = cloudMessages[convId].orEmpty()
-        if (cur.none { it.id == msg.id }) {
-            cloudMessages = cloudMessages + (convId to (cur + msg))
-        }
+        val existingIdx =
+            cur.indexOfFirst {
+                it.id == msg.id ||
+                    (!msg.isMine && !it.isMine && it.content.trim() == msg.content.trim() && it.id.startsWith("msg_ai_"))
+            }
+        val nextList =
+            if (existingIdx >= 0) cur.mapIndexed { idx, old -> if (idx == existingIdx) msg else old }
+            else cur + msg
+        cloudMessages = cloudMessages + (convId to nextList)
+        persistChatCache()
         cloudConversations =
             cloudConversations
                 .map {
                     if (it.id == convId) {
                         it.copy(
                             lastMessagePreview =
-                                if (it.kind == "group" && !msg.isMine) "${msg.senderName}：${msg.content}"
-                                else msg.content,
-                            lastMessageAt = "",
+                                cleanWpPreview(
+                                    if (it.kind == "group" && !msg.isMine) "${msg.senderName}：${msg.content}"
+                                    else msg.content,
+                                ),
+                            lastMessageAt = msg.createdAt.ifBlank { it.lastMessageAt },
                         )
                     } else it
                 }
@@ -1211,6 +1629,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (SupabaseStore.clearConversationMessages(convId)) {
                 cloudMessages = cloudMessages + (convId to emptyList())
+                persistChatCache()
                 cloudConversations =
                     cloudConversations.map {
                         if (it.id == convId) it.copy(lastMessagePreview = "聊天记录已清空") else it
@@ -1225,6 +1644,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
             if (SupabaseStore.deleteConversation(convId)) {
                 cloudConversations = cloudConversations.filterNot { it.id == convId }
                 cloudMessages = cloudMessages - convId
+                persistChatCache()
                 back()
                 hint("已退出群聊")
             }
@@ -1281,7 +1701,35 @@ class Studio(app: Application) : AndroidViewModel(app) {
             cloudPosts.map { p ->
                 if (p.id == e.id) p.copy(likes = (p.likes.coerceAtLeast(0) + delta).coerceAtLeast(0)) else p
             }
-        viewModelScope.launch { SupabaseStore.setInteraction(e.id, "like", nextActive) }
+        localSeedPosts =
+            localSeedPosts.map { p ->
+                if (p.id == e.id) p.copy(likes = (p.likes.coerceAtLeast(0) + delta).coerceAtLeast(0)) else p
+            }
+        if (cloudPosts.any { it.id == e.id }) {
+            viewModelScope.launch { SupabaseStore.setInteraction(e.id, "like", nextActive) }
+        }
+    }
+
+    fun openSpotIcebreaker(card: SupaVisitCard) {
+        if (socialOpening) return
+        val spot = card.spotPlace.ifBlank { card.topic }.trim()
+        viewModelScope.launch {
+            socialOpening = true
+            try {
+                SupabaseStore.startVisitTrial(card.id)
+                    .onSuccess { conv ->
+                        cloudVisitCards = cloudVisitCards.map { if (it.id == card.id) it.copy(status = "tried") else it }
+                        cloudConversations = listOf(conv) + cloudConversations.filterNot { it.id == conv.id }
+                        sheet = ""
+                        openCloudChat(conv.id)
+                        if (spot.isNotBlank()) {
+                            delay(260)
+                            sendCloudMessage("嗨 ${card.targetPetName}，我也挺想去「$spot」的！你们主人的真实体验怎么样，有没有避坑建议？")
+                        }
+                    }
+                    .onFailure { hint(it.message ?: "试聊创建失败") }
+            } finally { socialOpening = false }
+        }
     }
 
     fun toggleSave(e: Entry) {
@@ -1293,6 +1741,13 @@ class Studio(app: Application) : AndroidViewModel(app) {
                 if (p.id == e.id) p.copy(bookmarkCount = (p.bookmarkCount + delta).coerceAtLeast(0)) else p
             }
         viewModelScope.launch { SupabaseStore.setInteraction(e.id, "save", nextActive) }
+        if (nextActive && e.place.isNotBlank()) {
+            maybeTriggerOrganicStroll(
+                intent = "刚收藏了${e.city}的${e.place}，看看附近有没有同频旅友",
+                planId = null,
+                sceneHint = "看到你收藏了「${e.place}」",
+            )
+        }
     }
 
     fun publishNote(note: Entry, syncMemory: Boolean) {
@@ -1395,6 +1850,7 @@ class Studio(app: Application) : AndroidViewModel(app) {
                 coverKey = cover,
             )
         val idx = data.plans.indexOfFirst { it.id == planId }
+        val isNewPlan = idx < 0
         val nextPlans =
             if (idx >= 0) data.plans.toMutableList().apply { set(idx, enriched) }
             else data.plans + enriched
@@ -1408,6 +1864,14 @@ class Studio(app: Application) : AndroidViewModel(app) {
                 if (SupabaseStore.currentUserId != uid || pendingPlanMutations[planId] != version) return@withLock
                 if (runCatching { SupabaseStore.upsertPlan(enriched.cloudRecord(uid)) }.getOrDefault(false)) {
                     if (pendingPlanMutations[planId] == version) pendingPlanMutations.remove(planId)
+                    if (isNewPlan && enriched.status != "已完成") {
+                        val city = resolved.firstOrNull()?.city?.cityName().orEmpty().ifBlank { enriched.title.substringBefore(" ·").cityName() }
+                        maybeTriggerOrganicStroll(
+                            intent = "刚规划了${city.ifBlank { "新一趟" }}出行，顺路看看有没有同频搭子",
+                            planId = planId,
+                            sceneHint = "听说你刚排好「${enriched.title}」",
+                        )
+                    }
                 } else hint("行程已更新到本机，云端同步失败")
             }
         }
@@ -1603,48 +2067,196 @@ class Studio(app: Application) : AndroidViewModel(app) {
         open("日记")
     }
 
+    fun chatWithPlan(planId: String) {
+        openCompanionChat(focusPlanId = planId)
+    }
+
+    // AI 聊天「改行程预览卡」状态：以 AI 消息 id 为 key，支持应用、撤销和忽略
+    var appliedAiChangeIds by mutableStateOf(setOf<String>())
+        private set
+    var dismissedAiChangeIds by mutableStateOf(setOf<String>())
+        private set
+    var aiChangeScoreChanges by mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap())
+        private set
+    private val aiChangeUndoPlans = mutableMapOf<String, Plan>()
+
+    fun toggleDismissAiChange(messageId: String) {
+        if (messageId.isBlank()) return
+        dismissedAiChangeIds =
+            if (messageId in dismissedAiChangeIds) dismissedAiChangeIds - messageId else dismissedAiChangeIds + messageId
+    }
+
+    fun applyAiTripChange(messageId: String, change: WpTripChange) {
+        if (messageId.isBlank() || change.items.isEmpty()) return
+        val plan =
+            data.plans.firstOrNull { it.id == change.planId }
+                ?: data.plans.firstOrNull { it.id == aiFocusPlanId }
+        if (plan == null) {
+            hint("未找到目标行程，可能已被删除")
+            return
+        }
+        val beforeScore = planAudits[plan.id]?.score
+        aiChangeUndoPlans[messageId] = plan
+        val updated = applyWpTripChange(plan, change)
+        savePlanToCloud(updated)
+        appliedAiChangeIds = appliedAiChangeIds + messageId
+        dismissedAiChangeIds = dismissedAiChangeIds - messageId
+        if (beforeScore != null) {
+            auditCurrentPlan(updated, silent = true) { after ->
+                aiChangeScoreChanges = aiChangeScoreChanges + (messageId to (beforeScore to after.score))
+            }
+        }
+        hint("已应用到《${plan.title}》，可随时撤销")
+    }
+
+    fun undoAiTripChange(messageId: String) {
+        val prev = aiChangeUndoPlans[messageId]
+        if (prev == null) {
+            hint("暂无可恢复的修改前版本")
+            return
+        }
+        savePlanToCloud(prev)
+        appliedAiChangeIds = appliedAiChangeIds - messageId
+        aiChangeScoreChanges = aiChangeScoreChanges - messageId
+        auditCurrentPlan(prev, silent = true)
+        hint("已撤销，恢复原行程")
+    }
+
     fun chat(id: Int) {
         room = id
-        val target =
-            when (id) {
-                -1 -> cloudConversations.firstOrNull { it.kind == "companion" }
-                else -> cloudConversations.firstOrNull()
-            }
+        if (id == -1) {
+            openCompanionChat(focusPlanId = "")
+            return
+        }
+        val target = cloudConversations.firstOrNull { it.kind != "companion" }
         if (target != null) openCloudChat(target.id)
     }
 
-    fun visit(intent: String, planId: String? = null) {
+    /** 可靠打开专属 AI 会话：本地没有时先拉云端，仍没有则由服务端创建，绝不回退打开陌生人的会话 */
+    fun openCompanionChat(focusPlanId: String = "") {
+        val existing = cloudConversations.firstOrNull { it.kind == "companion" }
+        if (existing != null) {
+            aiFocusPlanId = focusPlanId
+            openCloudChat(existing.id)
+            return
+        }
+        hint("正在准备专属 AI 会话…")
+        viewModelScope.launch {
+            SupabaseStore.fetchConversations().getOrNull()?.let { list ->
+                cloudConversations = (list + cloudConversations).distinctBy { it.id }
+            }
+            val found = cloudConversations.firstOrNull { it.kind == "companion" }
+                ?: SupabaseStore.ensureCompanionConversation().getOrNull()?.let { conv ->
+                    cloudConversations = (listOf(conv) + cloudConversations).distinctBy { it.id }
+                    conv
+                }
+            if (found != null) {
+                aiFocusPlanId = focusPlanId
+                openCloudChat(found.id)
+            } else {
+                hint("AI 会话初始化失败，请检查网络后重试")
+            }
+        }
+    }
+
+    fun maybeTriggerOrganicStroll(intent: String, planId: String? = null, sceneHint: String = "") {
+        if (!SupabaseStore.isAuthenticated || progress.isNotEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoStrollMillis < 180_000L) return // 3 分钟节流，自然不打扰
+        val pendingCount = cloudVisitCards.count { it.status == "pending" }
+        if (pendingCount >= 3) return
+        lastAutoStrollMillis = now
+        stage = "${sceneHint.ifBlank { "刚有新灵感" }}，${data.pet}正趁你忙顺路去溜达一圈…"
+        visit(intent = intent, planId = planId, background = true)
+    }
+
+    fun visit(intent: String, planId: String? = null, background: Boolean = false) {
         sheet = ""
         if (progress.isNotEmpty()) return
         viewModelScope.launch {
-            progress = "正在读取偏好记忆、雷区与同行旅友…"
+            progress = "${data.pet}正背上小包出门溜达…"
+            liveEncounter =
+                LiveEncounterState(
+                    active = true,
+                    background = background,
+                    statusLine = "${data.pet}正在附近街角与旅途中寻找气味相投的小伙伴…",
+                )
             val ticker = launch {
-                delay(1200)
-                progress = "第 1 轮：${data.pet} 正在核对旅行节奏与任务…"
-                delay(2400)
-                progress = "第 2 轮：正在交流公开私藏地点与兴趣…"
-                delay(2400)
-                progress = "第 3 轮：正在确认避坑边界并生成串门战报…"
+                delay(1800)
+                if (liveEncounter.active && liveEncounter.turns.isEmpty()) {
+                    val nextLine = "${data.pet}闻到了熟悉的旅行气息，正凑过去打招呼…"
+                    progress = nextLine
+                    liveEncounter = liveEncounter.copy(statusLine = nextLine)
+                }
+                delay(2800)
+                if (liveEncounter.active && liveEncounter.turns.isEmpty()) {
+                    val nextLine = "${data.pet}正和偶遇的小旅宠轻松聊着私藏去处…"
+                    progress = nextLine
+                    liveEncounter = liveEncounter.copy(statusLine = nextLine)
+                }
             }
             try {
-                SupabaseStore.generateVisitCard(intent, planId)
+                SupabaseStore.generateVisitCard(
+                    intent = intent,
+                    planId = planId,
+                    onMatch = { preview ->
+                        viewModelScope.launch {
+                            val line =
+                                if (preview.returning) "${data.pet}又碰到老朋友「${preview.targetPetName}」啦！"
+                                else "${data.pet}在「${preview.spotPlace.ifBlank { "旅途中" }}」偶遇了「${preview.targetPetName}」"
+                            progress = line
+                            liveEncounter =
+                                liveEncounter.copy(
+                                    targetPetName = preview.targetPetName,
+                                    targetNickname = preview.targetNickname,
+                                    avatarSlot = preview.avatarSlot,
+                                    spotLabel = preview.spotPlace,
+                                    returning = preview.returning,
+                                    statusLine = line,
+                                )
+                        }
+                    },
+                    onTurn = { turn, _ ->
+                        viewModelScope.launch {
+                            val nextTurns = liveEncounter.turns + turn
+                            val line = "${data.pet}和「${liveEncounter.targetPetName.ifBlank { "新朋友" }}」正聊着「${turn.round.ifBlank { "旅行趣事" }}」…"
+                            progress = line
+                            liveEncounter = liveEncounter.copy(turns = nextTurns, statusLine = line)
+                        }
+                    },
+                )
                     .onSuccess { resp ->
                         val card = resp.card
                         if (card != null) {
                             cloudVisitCards = listOf(card) + cloudVisitCards.filterNot { it.id == card.id }
-                            stage = "回来啦！${data.pet} 和「${card.targetPetName}」完成了 3 轮试探（${card.matchBadge}）"
-                            hint("串门完成（DeepSeek · ${resp.elapsedMs} ms）")
+                            recordEncounterFromCard(card)
+                            val returning = isReturningPeer(card.targetUserId)
+                            val story = OrganicVisitFormatter.organicStoryLead(card, data.pet, incoming = false, returning = returning)
+                            stage = story
+                            if (background && tab != 1) {
+                                unseenOrganicVisits++
+                                hint("${data.pet}溜达回来啦：偶遇「${card.targetPetName}」，去串门页看看明信片～")
+                            } else {
+                                hint("${data.pet}带回了一张新明信片")
+                            }
                         } else {
-                            stage = "串门回来啦，刷新看看新卡片吧！"
+                            stage = "${data.pet}溜达回来啦，快看看新明信片吧！"
                         }
                     }
                     .onFailure { err ->
-                        hint(err.message ?: "串门失败，请稍后重试")
-                        stage = err.message?.takeIf { it.isNotBlank() } ?: "刚刚网络打了个盹，点我再出去串门吧！"
+                        val msg = err.message.orEmpty()
+                        val anec = OrganicVisitFormatter.friendlyMismatchAnecdote(data.pet, msg, data.flags)
+                        strollAnecdotes = (listOf(anec) + strollAnecdotes).take(4)
+                        persistEncounters()
+                        stage = anec.text
+                        if (!background) {
+                            hint("${data.pet}带回了一条溜达小记")
+                        }
                     }
             } finally {
                 ticker.cancel()
                 progress = ""
+                liveEncounter = LiveEncounterState()
             }
         }
     }

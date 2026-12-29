@@ -17,11 +17,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 
 /** A position within the displayed day, including identity to guard against a stale selection. */
 internal data class ItineraryStopRef(val day: Int, val position: Int, val identity: PlanStop) {
@@ -67,11 +70,20 @@ internal enum class StopField(val title: String) {
 
 private data class StopAppearance(val label: String, val icon: ImageVector, val color: Color, val background: Color)
 
+private fun isTrulyIndoorStop(stop: PlanStop): Boolean {
+    if (!stop.isIndoor) return false
+    val n = stop.name
+    val explicitlyIndoor = listOf("博物", "美术", "纪念馆", "展馆", "书店", "咖啡", "十二时辰", "剧场", "科技馆", "室内", "海洋馆", "商", "店").any { n.contains(it) }
+    if (explicitlyIndoor) return true
+    val outdoorLandmark = listOf("塔", "公园", "城墙", "街", "广场", "湖", "山", "景区", "遗址", "古镇", "古城", "桥", "海").any { n.contains(it) }
+    return !outdoorLandmark
+}
+
 private fun appearance(stop: PlanStop) = when {
     stop.stopKind == "hotel" -> StopAppearance("住宿", Icons.Rounded.Hotel, Color(0xff526b8c), Sky)
     stop.stopKind == "transit" -> StopAppearance("交通", Icons.Rounded.DirectionsTransit, Color(0xff59629a), Color(0xffeceefa))
     stop.isMeal -> StopAppearance("美食", Icons.Rounded.Restaurant, Color(0xff986237), Peach)
-    stop.isIndoor -> StopAppearance("室内", Icons.Rounded.Museum, Pine, Mint)
+    isTrulyIndoorStop(stop) -> StopAppearance("室内", Icons.Rounded.Museum, Pine, Mint)
     else -> StopAppearance("景点", Icons.Rounded.Place, Pine, Mint)
 }
 
@@ -128,7 +140,7 @@ internal fun ItineraryStopRow(
             Box(
                 Modifier.padding(top = 20.dp).size(24.dp)
                     .background(if (checked) Pine else Color.White, CircleShape)
-                    .border(1.dp, if (checked) Pine else Color(0xffb8bdb7), CircleShape),
+                    .border(1.dp, if (checked) Pine else Color(0xffaecae0), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), Color.White)
@@ -145,7 +157,7 @@ internal fun ItineraryStopRow(
             val remark = stop.userNote.ifBlank { stop.tip }.trim()
             if (hasTime || remark.isNotEmpty()) {
                 Column(
-                    Modifier.fillMaxWidth().background(Color(0xfff5f6f1), RoundedCornerShape(11.dp))
+                    Modifier.fillMaxWidth().background(Wash, RoundedCornerShape(11.dp))
                         .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -154,6 +166,100 @@ internal fun ItineraryStopRow(
                 }
             }
             if (editing) editActions()
+        }
+    }
+}
+
+/** Bordered, compact stop card for Edit Mode with direct drag-handle reordering (no up/down arrows). */
+@Composable
+internal fun EditableItineraryStopCard(
+    stop: PlanStop,
+    number: Int,
+    checked: Boolean,
+    isDragging: Boolean,
+    dragOffsetY: Float,
+    modifier: Modifier = Modifier,
+    dragHandleModifier: Modifier = Modifier,
+    onToggleCheck: () -> Unit,
+) {
+    val kind = appearance(stop)
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor =
+        when {
+            isDragging -> Pine
+            checked -> Pine.copy(alpha = 0.65f)
+            else -> Color(0xffd7e6f5)
+        }
+    val containerColor =
+        when {
+            isDragging -> Color.White
+            checked -> Mint.copy(alpha = 0.55f)
+            else -> Color.White
+        }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .zIndex(if (isDragging) 10f else 0f)
+            .graphicsLayer {
+                translationY = if (isDragging) dragOffsetY else 0f
+                scaleX = if (isDragging) 1.02f else 1f
+                scaleY = if (isDragging) 1.02f else 1f
+            }
+            .shadow(if (isDragging) 12.dp else 1.dp, shape, ambientColor = Pine.copy(.14f), spotColor = Pine.copy(.18f))
+            .clip(shape)
+            .background(containerColor)
+            .border(if (isDragging) 1.6.dp else 1.dp, borderColor, shape)
+            .toggleable(checked, role = Role.Checkbox) { onToggleCheck() }
+            .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(24.dp)
+                .background(if (checked) Pine else Color.White, CircleShape)
+                .border(1.3.dp, if (checked) Pine else Color(0xffaecae0), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(15.dp), Color.White)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(6.dp))
+                        .background(kind.background)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(kind.icon, null, Modifier.size(12.dp), kind.color)
+                    Label(kind.label, 11, kind.color, true, lines = 1)
+                }
+                if (stop.startTime.isNotBlank()) {
+                    Label(stop.timeLabel(), 12, Pine, true, lines = 1)
+                }
+            }
+            Label("$number. ${stop.name}", 16, Ink, true, lines = 1)
+            val preview = stop.userNote.ifBlank { stop.tip }.ifBlank { stop.address }.trim()
+            if (preview.isNotEmpty()) {
+                Label(preview, 12, Gray, lines = 1)
+            }
+        }
+        Box(
+            dragHandleModifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isDragging) Mint else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.DragHandle,
+                "拖拽调整顺序",
+                Modifier.size(23.dp),
+                if (isDragging) Pine else Gray.copy(alpha = 0.72f),
+            )
         }
     }
 }
@@ -203,8 +309,20 @@ internal fun StopDetailHeader(
 }
 
 @Composable
-internal fun StopDetailBody(s: Studio, stop: PlanStop, issues: List<PlannerIssue>, bottomPadding: androidx.compose.ui.unit.Dp) {
+internal fun StopDetailBody(
+    s: Studio,
+    stop: PlanStop,
+    issues: List<PlannerIssue>,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    onEdit: ((StopField) -> Unit)? = null,
+) {
     val entry = stopEntry(s, stop)
+    val resolvedPhoto by
+        produceState<String?>(initialValue = null, key1 = stop.name, key2 = stop.city) {
+            if (entry?.photos.orEmpty().none { it.isNotBlank() }) {
+                value = PlaceRecommender.resolvePhotoUrl(stop.name, stop.city)
+            }
+        }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp)
             .padding(bottom = bottomPadding),
@@ -228,27 +346,51 @@ internal fun StopDetailBody(s: Studio, stop: PlanStop, issues: List<PlannerIssue
                         Modifier.width(210.dp).height(132.dp).clip(RoundedCornerShape(14.dp)), path)
                 }
             }
-        } else if (entry != null || hasSpecificCover(stop)) {
-            Photo(entry?.image ?: drawableForKey(stop.coverKey),
-                Modifier.fillMaxWidth().height(134.dp).clip(RoundedCornerShape(14.dp)))
+        } else if (!resolvedPhoto.isNullOrBlank() || entry != null || hasSpecificCover(stop)) {
+            Photo(
+                entry?.image ?: drawableForKey(stop.coverKey),
+                Modifier.fillMaxWidth().height(142.dp).clip(RoundedCornerShape(16.dp)),
+                resolvedPhoto,
+            )
         }
         if (stop.userNote.isNotBlank()) {
-            Column(Modifier.fillMaxWidth().background(Wash, RoundedCornerShape(14.dp)).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Label("我的便签", 12, Pine, true)
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Wash)
+                    .clickable(enabled = onEdit != null) { onEdit?.invoke(StopField.Note) }
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Label("我的便签", 12, Pine, true)
+                    if (onEdit != null) Label("编辑 ›", 12, Gray)
+                }
                 Label(stop.userNote, 15, Ink)
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Column(Modifier.weight(1f).background(Wash, RoundedCornerShape(12.dp)).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Wash)
+                    .clickable(enabled = onEdit != null) { onEdit?.invoke(StopField.Booking) }
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Label("预约记录", 12, Gray)
-                Label(if (stop.booked) "已预约 / 已购票" else "未记录", 14, if (stop.booked) Pine else Ink, true)
+                Label(if (stop.booked) "已预约 / 已购票" else "点击记录 ›", 14, if (stop.booked) Pine else Ink, true)
             }
-            Column(Modifier.weight(1f).background(Wash, RoundedCornerShape(12.dp)).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Wash)
+                    .clickable(enabled = onEdit != null) { onEdit?.invoke(StopField.Cost) }
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Label("花费", 12, Gray)
-                Label(if (stop.costCny > 0) "¥${stop.costCny}" else "未记录", 15, Ink, true)
+                Label(if (stop.costCny > 0) "¥${stop.costCny}" else "记一笔 ›", 15, if (stop.costCny > 0) Pine else Ink, true)
             }
         }
         issues.forEach { issue ->
@@ -262,14 +404,112 @@ internal fun StopDetailBody(s: Studio, stop: PlanStop, issues: List<PlannerIssue
     }
 }
 
+internal fun launchExternalNavigation(
+    context: android.content.Context,
+    lat: Double,
+    lng: Double,
+    name: String,
+    mode: String = "driving",
+): Boolean {
+    val cleanName = name.trim().ifBlank { "目的地" }
+    val pm = context.packageManager
+
+    fun isInstalled(pkg: String): Boolean =
+        runCatching { pm.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+
+    fun startView(uri: Uri, pkg: String? = null): Boolean =
+        runCatching {
+            val intent =
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_DEFAULT)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (!pkg.isNullOrBlank()) setPackage(pkg)
+                }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+
+    // 1. 高德地图官方原生 Scheme（GCJ-02 dev=0，Uri.Builder 标准 UTF-8 参数，彻底杜绝中文乱码！）
+    if (isInstalled("com.autonavi.minimap")) {
+        val amapMode =
+            when (mode) {
+                "transit" -> "1"
+                "walking" -> "2"
+                "bicycling" -> "3"
+                else -> "0" // driving / taxi
+            }
+        val amapUri =
+            Uri.Builder()
+                .scheme("androidamap")
+                .authority("route")
+                .appendPath("plan")
+                .appendQueryParameter("sourceApplication", "WanderPop")
+                .appendQueryParameter("dlat", "%.6f".format(java.util.Locale.US, lat))
+                .appendQueryParameter("dlon", "%.6f".format(java.util.Locale.US, lng))
+                .appendQueryParameter("dname", cleanName)
+                .appendQueryParameter("dev", "0")
+                .appendQueryParameter("t", amapMode)
+                .build()
+        if (startView(amapUri, "com.autonavi.minimap")) return true
+    }
+
+    // 2. 腾讯地图官方原生 Scheme（GCJ-02 原生坐标）
+    if (isInstalled("com.tencent.map")) {
+        val qqMode =
+            when (mode) {
+                "transit" -> "bus"
+                "walking" -> "walk"
+                "bicycling" -> "bike"
+                else -> "drive"
+            }
+        val qqUri =
+            Uri.Builder()
+                .scheme("qqmap")
+                .authority("map")
+                .appendPath("routeplan")
+                .appendQueryParameter("type", qqMode)
+                .appendQueryParameter("to", cleanName)
+                .appendQueryParameter("tocoord", "${"%.6f".format(java.util.Locale.US, lat)},${"%.6f".format(java.util.Locale.US, lng)}")
+                .appendQueryParameter("referer", "WanderPop")
+                .build()
+        if (startView(qqUri, "com.tencent.map")) return true
+    }
+
+    // 3. 百度地图官方原生 Scheme（显式声明 coord_type=gcj02 自动纠偏）
+    if (isInstalled("com.baidu.BaiduMap")) {
+        val bdMode =
+            when (mode) {
+                "transit" -> "transit"
+                "walking" -> "walking"
+                "bicycling" -> "riding"
+                else -> "driving"
+            }
+        val bdUri =
+            Uri.Builder()
+                .scheme("baidumap")
+                .authority("map")
+                .appendPath("direction")
+                .appendQueryParameter("destination", "latlng:${"%.6f".format(java.util.Locale.US, lat)},${"%.6f".format(java.util.Locale.US, lng)}|name:$cleanName")
+                .appendQueryParameter("coord_type", "gcj02")
+                .appendQueryParameter("mode", bdMode)
+                .appendQueryParameter("src", "andr.wanderpop.app")
+                .build()
+        if (startView(bdUri, "com.baidu.BaiduMap")) return true
+    }
+
+    // 4. 通用 geo: 兜底（不使用手动双重编码，保留原始中文避免乱码）
+    val geoUri = Uri.parse("geo:${"%.6f".format(java.util.Locale.US, lat)},${"%.6f".format(java.util.Locale.US, lng)}?q=${"%.6f".format(java.util.Locale.US, lat)},${"%.6f".format(java.util.Locale.US, lng)}($cleanName)")
+    return startView(geoUri)
+}
+
 @Composable
 internal fun StopDetailActions(stop: PlanStop, onEdit: (StopField) -> Unit, onNavigationUnavailable: () -> Unit) {
     val context = LocalContext.current
     ItineraryActionBar {
         StopAction("导航", Icons.Rounded.NearMe, Modifier.weight(1f)) {
-            val uri = Uri.parse("geo:${stop.lat},${stop.lng}?q=${stop.lat},${stop.lng}(${Uri.encode(stop.name)})")
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                .onFailure { onNavigationUnavailable() }
+            if (!launchExternalNavigation(context, stop.lat, stop.lng, stop.name, stop.legMode.ifBlank { "driving" })) {
+                onNavigationUnavailable()
+            }
         }
         StopAction("便签", Icons.AutoMirrored.Rounded.StickyNote2, Modifier.weight(1f), primary = true) {
             onEdit(StopField.Note)
@@ -311,38 +551,9 @@ internal fun StopAction(label: String, icon: ImageVector, modifier: Modifier, pr
 
 @Composable
 internal fun StopFieldEditor(stop: PlanStop, field: StopField, onDismiss: () -> Unit, onSave: (PlanStop) -> Unit) {
-    var note by remember(stop, field) { mutableStateOf(stop.userNote) }
-    var booked by remember(stop, field) { mutableStateOf(stop.booked) }
-    var cost by remember(stop, field) { mutableStateOf(stop.costCny.takeIf { it > 0 }?.toString().orEmpty()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(field.title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Label(stop.name, 14, Gray, true)
-                when (field) {
-                    StopField.Note -> Field("记下场次、必点菜或入口等提醒", note, multi = true) { note = it.take(120) }
-                    StopField.Booking -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Label("已预约 / 已购票", 15, Ink, true, Modifier.weight(1f))
-                        Switch(checked = booked, onCheckedChange = { booked = it })
-                    }
-                    StopField.Cost -> OutlinedTextField(
-                        value = cost, onValueChange = { cost = it.filter(Char::isDigit).take(5) },
-                        label = { Text("门票 / 餐饮花费（元）") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                onSave(when (field) {
-                    StopField.Note -> stop.copy(userNote = note.trim())
-                    StopField.Booking -> stop.copy(booked = booked)
-                    StopField.Cost -> stop.copy(costCny = cost.toIntOrNull()?.coerceIn(0, 99999) ?: 0)
-                })
-            }) { Text("保存", color = Pine) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+    when (field) {
+        StopField.Note -> StopNoteEditorPage(stop, onDismiss, onSave)
+        StopField.Booking -> StopBookingEditorPage(stop, onDismiss, onSave)
+        StopField.Cost -> StopCostEditorPage(stop, onDismiss, onSave)
+    }
 }

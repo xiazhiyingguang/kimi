@@ -50,8 +50,8 @@ private val sections =
 fun settingTitle(route: String) =
     sections.flatMap { it.second }.find { it.route == route }?.title ?: route
 
-private val Line = Color(0xffeeede9)
-private val Forest = Color(0xff306553)
+private val Line = Color(0xffd4e9f7)
+private val Forest = Color(0xff1893f6)
 
 @Composable
 private fun Section(title: String) {
@@ -249,7 +249,8 @@ private fun Account(s: Studio) {
         Picker(s, limit = 1) { files ->
             files.firstOrNull()?.let { s.uploadCustomAvatar(it) }
         }
-    LaunchedEffect(Unit) { s.checkBackendGateway() }
+    var devTapCount by remember { mutableIntStateOf(0) }
+    var showDevTools by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -259,9 +260,9 @@ private fun Account(s: Studio) {
         Label(d.user, 22, bold = true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (s.authUsername.isNotBlank()) {
-                Tag("@${s.authUsername} · UID ${s.authUserId.take(8)}", Mint, Leaf)
+                Tag("@${s.authUsername}", Mint, Leaf)
             }
-            Tag("点击头像上传云端头像", Fog, Ink)
+            Tag("点击头像更换", Fog, Ink)
         }
     }
     listOf("昵称" to d.user, "个人签名" to d.bio, "宠物名字" to d.pet).forEach { (key, value) ->
@@ -285,34 +286,23 @@ private fun Account(s: Studio) {
             )
             field = ""
         }
-    Section("数据与授权")
+    Section("数据与隐私")
     PreferenceRow(
-        "云端数据库（Supabase Auth + RLS）",
-        s.cloudStatus,
+        "同步云端数据",
+        if (s.cloudSyncing) "正在同步最新行程与日记…" else "自动同步你的行程、日记与偏好设置",
         icon = Icons.Rounded.CloudDone,
         action = { s.refreshFromCloud(false) },
     ) {
         Label(if (s.cloudSyncing) "同步中…" else "立即同步", 13, Leaf, true)
-    }
-    PreferenceRow(
-        "FastAPI 后端网关",
-        s.backendStatus,
-        icon = Icons.Rounded.Dns,
-        action = { s.checkBackendGateway() },
-    ) {
-        Label("检测", 13, Forest, true)
     }
     val prefEnabled = s.flag("允许使用本地偏好生成建议", true)
     Toggle(
         s,
         "允许使用本地偏好生成建议",
         "个性化建议",
-        if (prefEnabled) "已启用 · 同步云端偏好与雷区用于智能排程" else "已关闭 · 仅使用通用规则生成行程",
+        if (prefEnabled) "已启用 · 结合你的旅行偏好与雷区定制路线" else "已关闭 · 仅使用通用规则生成行程",
         default = true,
     )
-    if(BuildConfig.HAS_MAP_KEY) PreferenceRow("使用腾讯地图","在探索和行程中加载在线地图",action={s.selectMap(!s.useOnlineMap)}) {
-        Switch(s.useOnlineMap,null)
-    }
     PreferenceRow(
         "清理临时缓存",
         action = {
@@ -326,12 +316,38 @@ private fun Account(s: Studio) {
             )
         },
     )
+    if (showDevTools) {
+        Section("开发者诊断")
+        PreferenceRow("云端状态", s.cloudStatus, icon = Icons.Rounded.Info, action = { s.refreshFromCloud(false) }) {}
+        PreferenceRow("本地网关", s.backendStatus, icon = Icons.Rounded.Dns, action = { s.checkBackendGateway() }) {
+            Label("检测", 13, Forest, true)
+        }
+        if (BuildConfig.HAS_MAP_KEY) {
+            PreferenceRow("在线地图", "切换在线/示意地图", action = { s.selectMap(!s.useOnlineMap) }) {
+                Switch(s.useOnlineMap, null)
+            }
+        }
+    }
     Spacer(Modifier.height(14.dp))
     Action("退出登录 / 切换账号", Modifier.fillMaxWidth(), Peach) {
         s.logoutAccount()
     }
-    Section("WanderPop  v${BuildConfig.VERSION_NAME}")
-    Label("已接入 Supabase 云端认证、偏好持久化与媒体存储。", 13, Gray)
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable {
+                devTapCount++
+                if (devTapCount >= 5 && !showDevTools) {
+                    showDevTools = true
+                    s.checkBackendGateway()
+                    s.hint("已展开开发者诊断项")
+                }
+            }
+            .padding(top = 8.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Section("WanderPop  v${BuildConfig.VERSION_NAME}")
+    }
+    Label("让每一次出发都有更懂你的路线与旅伴。", 13, Gray)
 }
 
 @Composable
@@ -601,7 +617,7 @@ private fun VisibilityPreview(s: Studio) {
                         Modifier.horizontalScroll(rememberScrollState()).padding(top = 15.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        notes.map { it.tag }.distinct().forEach { Tag(it) }
+                        notes.map { tagLabel(it.tag) }.distinct().forEach { Tag(it) }
                     }
                 }
             item { Section(if (personal) "私密笔记" else "公开笔记") }

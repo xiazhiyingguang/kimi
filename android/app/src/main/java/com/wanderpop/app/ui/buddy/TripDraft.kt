@@ -15,13 +15,13 @@ val companionOptions = listOf("solo" to "独自/好友", "couple" to "情侣", "
 val budgetOptions = listOf(0 to "不限预算", 300 to "¥300/天", 500 to "¥500/天", 1000 to "¥1000/天")
 val DayPinColors =
     listOf(
-        0xff224f40.toInt(),
-        0xff1e6091.toInt(),
-        0xffb86b15.toInt(),
-        0xff6f42c1.toInt(),
-        0xffc0392b.toInt(),
-        0xff0e7c7b.toInt(),
-        0xff8d5524.toInt(),
+        0xff1893f6.toInt(),
+        0xff0ea5e9.toInt(),
+        0xfff59e0b.toInt(),
+        0xff7c5cff.toInt(),
+        0xffff5e7e.toInt(),
+        0xff0284c7.toInt(),
+        0xff3b82f6.toInt(),
     )
 
 private val dining = Regex("餐厅|美食|咖啡|茶社|小吃|火锅|肉夹馍|翠华路|回民街|洒金桥|餐饮")
@@ -180,7 +180,9 @@ fun defaultPackingListFor(plan: Plan): List<ChecklistItem> {
         .filter { !it.booked && (it.name.contains("博物") || it.name.contains("故宫") || it.name.contains("兵马俑") || it.name.contains("鼓浪屿") || it.name.contains("熊猫")) }
         .take(3)
         .forEachIndexed { idx, st ->
-            items.add(ChecklistItem("book_$idx", "提前预约「${st.name}」门票/船票", "预约"))
+            val needsFerry = listOf("鼓浪屿", "轮渡", "渡口", "游船", "岛").any { st.name.contains(it) }
+            val ticketLabel = if (needsFerry) "门票/船票" else "门票"
+            items.add(ChecklistItem("book_$idx", "提前预约「${st.name}」$ticketLabel", "预约"))
         }
     return items
 }
